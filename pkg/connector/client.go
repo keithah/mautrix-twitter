@@ -69,6 +69,9 @@ type TwitterClient struct {
 	xchatUncheckedInboxGaps sync.Map
 	xchatFailuresLoaded     bool
 
+	feedPollLock   sync.Mutex
+	feedPollCancel context.CancelFunc
+
 	runtimeMu      sync.Mutex
 	runtimeGen     uint64
 	runtimeStarted bool
@@ -636,6 +639,9 @@ func (tc *TwitterClient) connect(ctx context.Context) {
 
 	// Save session state
 	tc.HandleCursorChange(ctx)
+
+	// Start the home-timeline feed poller (no-op unless feed.enabled).
+	tc.startFeedPoller(ctx)
 }
 
 const xchatInboxRateLimitRetryDelay = 5 * time.Minute
@@ -816,6 +822,7 @@ func (tc *TwitterClient) saveUserLoginState(ctx context.Context) error {
 }
 
 func (tc *TwitterClient) Disconnect() {
+	tc.stopFeedPoller()
 	tc.cancelConnect()
 	tc.client.Disconnect()
 }

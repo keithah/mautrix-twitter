@@ -40,6 +40,9 @@ var _ bridgev2.ProxyingNetwork = (*TwitterConnector)(nil)
 func (tc *TwitterConnector) Init(bridge *bridgev2.Bridge) {
 	initCapsOnce.Do(initCaps)
 	tc.br = bridge
+	if tc.feedEnabled() {
+		tc.registerFeedCommands()
+	}
 }
 
 func xchatRemoteEventHandled(result bridgev2.EventHandlingResult) bool {

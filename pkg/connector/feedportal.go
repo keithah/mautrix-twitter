@@ -1,0 +1,299 @@
+// Copyright (c) 2026 Keith A. Holloway
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at http://mozilla.org/MPL/2.0/.
+
+// Feed portal integration for the X connector.
+//
+// Feed portals live in their own portal-key namespace (`feed/home`,
+// `feed/author/<userID>`) so they never collide with DM conversation IDs.
+// All feed logic lives in pkg/feed; this file only translates between
+// bridgev2 portals/events and that package.
+package connector
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/rs/zerolog"
+	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/database"
+	"maunium.net/go/mautrix/bridgev2/networkid"
+
+	"go.mau.fi/mautrix-twitter/pkg/feed"
+	"go.mau.fi/mautrix-twitter/pkg/twittermeow"
+)
+
+const (
+	feedPortalPrefixHome   = "feed/home"
+	feedPortalPrefixAuthor = "feed/author/"
+)
+
+// IsFeedPortalID reports whether a portal ID belongs to the feed namespace.
+func IsFeedPortalID(id networkid.PortalID) bool {
+	s := string(id)
+	return s == feedPortalPrefixHome || strings.HasPrefix(s, feedPortalPrefixAuthor)
+}
+
+func (tc *TwitterClient) feedHomePortalKey() networkid.PortalKey {
+	return networkid.PortalKey{
+		ID:       networkid.PortalID(feedPortalPrefixHome),
+		Receiver: tc.userLogin.ID,
+	}
+}
+
+func (tc *TwitterClient) feedAuthorPortalKey(authorID string) networkid.PortalKey {
+	return networkid.PortalKey{
+		ID:       networkid.PortalID(feedPortalPrefixAuthor + authorID),
+		Receiver: tc.userLogin.ID,
+	}
+}
+
+func feedMetaOf(portal *bridgev2.Portal) *FeedPortalMetadata {
+	if portal == nil {
+		return nil
+	}
+	meta, _ := portal.Metadata.(*PortalMetadata)
+	if meta == nil {
+		return nil
+	}
+	return meta.Feed
+}
+
+// ensureFeedMeta initialises feed metadata on a portal (home or breakout),
+// creating the portal row via GetPortalByKey when needed.
+func (tc *TwitterClient) ensureFeedPortal(ctx context.Context, key networkid.PortalKey, kind, authorID string) (*bridgev2.Portal, error) {
+	portal, err := tc.connector.br.GetPortalByKey(ctx, key)
+	if err != nil {
+		return nil, fmt.Errorf("get/create feed portal: %w", err)
+	}
+	meta, _ := portal.Metadata.(*PortalMetadata)
+	if meta == nil {
+		return nil, fmt.Errorf("feed portal has no metadata")
+	}
+	if meta.Feed == nil {
+		meta.Feed = &FeedPortalMetadata{Kind: kind, AuthorID: authorID}
+		if err := portal.Save(ctx); err != nil {
+			return nil, fmt.Errorf("save feed portal metadata: %w", err)
+		}
+	}
+	return portal, nil
+}
+
+func (tc *TwitterClient) feedVariables(portal *bridgev2.Portal) *feed.Variables {
+	if fm := feedMetaOf(portal); fm != nil && fm.Variables != nil {
+		return fm.Variables
+	}
+	return &feed.Variables{}
+}
+
+// fetchTimelinePage performs one HomeLatestTimeline fetch via twittermeow.
+func (tc *TwitterClient) fetchTimelinePage(ctx context.Context, count int, cursor string) (*feed.Page, error) {
+	body, err := tc.client.FetchHomeLatestTimelinePage(ctx, tc.connector.Config.Feed.QueryID(), twittermeow.HomeTimelineParams{
+		Count:                  count,
+		IncludePromotedContent: false,
+		LatestControlAvailable: true,
+		WithCommunity:          true,
+		Cursor:                 cursor,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return feed.ParseTimelinePage(body)
+}
+
+// cacheFeedAuthors merges timeline authors into the connector user cache so
+// ghost profiles resolve through the existing GetUserInfo path.
+func (tc *TwitterClient) cacheFeedAuthors(posts []*feed.Post) {
+	users := feed.AuthorUsers(posts)
+	if len(users) == 0 {
+		return
+	}
+	tc.userCacheLock.Lock()
+	defer tc.userCacheLock.Unlock()
+	for id, u := range users {
+		mergeXChatUser(tc.userCache, id, u)
+	}
+}
+
+// convertFeedPost converts one post through the shared DM conversion path.
+// Attachment download/re-host happens inside twitterAttachmentToMatrix.
+func (tc *TwitterClient) convertFeedPost(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, post *feed.Post) (*bridgev2.ConvertedMessage, error) {
+	converted := tc.convertToMatrix(ctx, portal, intent, post.ToMessageData())
+	if converted == nil || len(converted.Parts) == 0 {
+		return nil, fmt.Errorf("feed conversion produced no parts for post %s", post.ID)
+	}
+	// Append the permalink so the original is always one click away, even
+	// when media occupies the caption part.
+	for _, part := range converted.Parts {
+		if part.Content != nil && part.Content.Body != "" {
+			part.Content.Body += "\n" + post.Permalink
+			part.Content.EnsureHasHTML()
+			break
+		}
+	}
+	return converted, nil
+}
+
+func (tc *TwitterClient) feedEventSender(post *feed.Post) bridgev2.EventSender {
+	effective := post
+	if post.IsRepost && post.RepostOf != nil {
+		effective = post.RepostOf
+	}
+	return tc.MakeEventSender(effective.AuthorID)
+}
+
+// feedFetchMessages serves FetchMessages for feed portals: forward = poll
+// catch-up / seed, backward = scroll-up pagination. Filters (incl. the
+// hard no-ads rule, applied in the parser) apply on every path.
+func (tc *TwitterClient) feedFetchMessages(ctx context.Context, params bridgev2.FetchMessagesParams) (*bridgev2.FetchMessagesResponse, error) {
+	portal := params.Portal
+	fm := feedMetaOf(portal)
+	if fm == nil {
+		return nil, fmt.Errorf("feed portal missing feed metadata")
+	}
+	log := zerolog.Ctx(ctx).With().Str("feed_kind", fm.Kind).Logger()
+
+	count := params.Count
+	if count <= 0 {
+		count = 50
+	}
+	if count > 100 {
+		count = 100
+	}
+
+	cursor := string(params.Cursor)
+	if !params.Forward && cursor == "" && fm.LastBottomCursor != "" {
+		cursor = fm.LastBottomCursor
+	}
+
+	page, err := tc.fetchTimelinePage(ctx, count, cursor)
+	if err != nil {
+		tc.noteFeedError(ctx, portal, err)
+		return nil, err
+	}
+	tc.cacheFeedAuthors(page.Posts)
+
+	vars := tc.feedVariables(portal)
+	posts := vars.Filter(page.Posts)
+
+	// Breakout rooms only deliver their author's posts.
+	if fm.Kind == "author" && fm.AuthorID != "" {
+		filtered := make([]*feed.Post, 0, len(posts))
+		for _, p := range posts {
+			eff := p
+			if p.IsRepost && p.RepostOf != nil {
+				eff = p.RepostOf
+			}
+			if eff.AuthorID == fm.AuthorID || p.AuthorID == fm.AuthorID {
+				filtered = append(filtered, p)
+			}
+		}
+		posts = filtered
+	}
+
+	// Forward fetches dedupe against already-bridged ids around the anchor.
+	if params.Forward && params.AnchorMessage != nil {
+		seen := map[string]bool{string(params.AnchorMessage.ID): true}
+		posts = feed.DedupAfter(posts, seen)
+	}
+
+	msgs := make([]*bridgev2.BackfillMessage, 0, len(posts))
+	for _, p := range posts {
+		converted, err := tc.convertFeedPost(ctx, portal, tc.feedIntent(), p)
+		if err != nil {
+			log.Warn().Err(err).Str("tweet_id", p.ID).Msg("Failed to convert feed post")
+			continue
+		}
+		msgs = append(msgs, &bridgev2.BackfillMessage{
+			ConvertedMessage: converted,
+			Sender:           tc.feedEventSender(p),
+			ID:               networkid.MessageID(p.ID),
+			Timestamp:        p.CreatedAt,
+		})
+	}
+
+	// Persist poll state (newest delivered id + bottom cursor).
+	changed := false
+	if len(posts) > 0 {
+		var latest *feed.Post
+		for _, p := range posts {
+			if latest == nil || p.CreatedAt.After(latest.CreatedAt) {
+				latest = p
+			}
+		}
+		if latest != nil && latest.ID != fm.LastTweetID {
+			fm.LastTweetID = latest.ID
+			changed = true
+		}
+	}
+	if page.BottomCursor != "" && page.BottomCursor != fm.LastBottomCursor {
+		fm.LastBottomCursor = page.BottomCursor
+		changed = true
+	}
+	if fm.LastError != "" {
+		fm.LastError = ""
+		changed = true
+	}
+	if changed {
+		if err := portal.Save(ctx); err != nil {
+			log.Warn().Err(err).Msg("Failed to save feed poll state")
+		}
+	}
+
+	hasMore := page.BottomCursor != "" && page.BottomCursor != cursor
+	return &bridgev2.FetchMessagesResponse{
+		Messages:  msgs,
+		Cursor:    networkid.PaginationCursor(page.BottomCursor),
+		HasMore:   hasMore,
+		Forward:   params.Forward,
+		MarkRead:  params.Forward && params.AnchorMessage == nil,
+	}, nil
+}
+
+// feedIntent returns the Matrix intent for converting a feed post, matching
+// DM backfill (conversion only uploads media; bridgev2 sends as ghosts).
+func (tc *TwitterClient) feedIntent() bridgev2.MatrixAPI {
+	return tc.connector.br.Bot
+}
+
+func (tc *TwitterClient) noteFeedError(ctx context.Context, portal *bridgev2.Portal, err error) {
+	fm := feedMetaOf(portal)
+	if fm == nil {
+		return
+	}
+	fm.LastError = err.Error()
+	if saveErr := portal.Save(ctx); saveErr != nil {
+		zerolog.Ctx(ctx).Warn().Err(saveErr).Msg("Failed to save feed error state")
+	}
+}
+
+// feedChatInfo builds static room info for a feed portal.
+func (tc *TwitterClient) feedChatInfo(portal *bridgev2.Portal) *bridgev2.ChatInfo {
+	fm := feedMetaOf(portal)
+	name := "X Home"
+	topic := "Chronological X home timeline (no ads). Read-only feed room."
+	if fm != nil && fm.Kind == "author" {
+		name = "X: @" + tc.screenNameForID(fm.AuthorID)
+		if name == "X: @" {
+			name = "X author " + fm.AuthorID
+		}
+		topic = "Posts by this author from your X home timeline (no ads)."
+	}
+	roomType := database.RoomTypeDefault
+	return &bridgev2.ChatInfo{
+		Name:       &name,
+		Topic:      &topic,
+		Type:       &roomType,
+		CanBackfill: true,
+		Members: &bridgev2.ChatMemberList{
+			IsFull:           false,
+			TotalMemberCount: 0,
+			MemberMap:        bridgev2.ChatMemberMap{},
+		},
+		UserLocal: &bridgev2.UserLocalPortalInfo{},
+	}
+}
+

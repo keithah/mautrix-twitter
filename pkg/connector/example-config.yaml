@@ -21,3 +21,20 @@ archive_tag:
 
 # Log X login responses at debug level. Only action paths and field names are kept, all other text is hashed.
 log_redacted_login_responses: false
+
+# Home-timeline feed mirroring (fork feature, see pkg/feed).
+# When enabled, each login gets a read-only "X Home" room mirroring the
+# chronological (HomeLatestTimeline) home feed, plus optional per-author
+# breakout rooms. Promoted/ad posts are always filtered out.
+#
+# Room variables (blocked users etc.) are managed from the bridge
+# management room with `feed set ...` / `feed breakout @user`.
+feed:
+    # Enable feed rooms and the poller.
+    enabled: false
+    # GraphQL operation id for HomeLatestTimeline. X rotates these
+    # occasionally; override here if feed fetches start failing.
+    # Empty = built-in default.
+    home_latest_timeline_query_id: ""
+    # Seconds between home-timeline polls (0 = 120).
+    poll_interval_secs: 0

@@ -25,7 +25,34 @@ type Config struct {
 
 	LogRedactedLoginResponses bool `yaml:"log_redacted_login_responses"`
 
+	// Feed mirrors the login's chronological home timeline into a dedicated
+	// room (see pkg/feed). Disabled unless enabled=true.
+	Feed FeedConfig `yaml:"feed"`
+
 	displaynameTemplate *template.Template `yaml:"-"`
+}
+
+// FeedConfig configures home-timeline mirroring. All feed behaviour that
+// varies per room (blocked users, poll cadence) lives in portal metadata;
+// this section only holds deployment-wide settings.
+type FeedConfig struct {
+	Enabled bool `yaml:"enabled"`
+	// HomeLatestTimelineQueryID is the GraphQL operation id for
+	// HomeLatestTimeline. X rotates these; override here when fetches fail.
+	// Empty falls back to the built-in default.
+	HomeLatestTimelineQueryID string `yaml:"home_latest_timeline_query_id"`
+	// PollIntervalSecs is the default poll cadence (0 = 120s).
+	PollIntervalSecs int `yaml:"poll_interval_secs"`
+}
+
+// DefaultHomeLatestTimelineQueryID is the built-in fallback operation id.
+const DefaultHomeLatestTimelineQueryID = "IVA5BUbeYPTrpYekQH7jiA"
+
+func (c *FeedConfig) QueryID() string {
+	if c != nil && c.HomeLatestTimelineQueryID != "" {
+		return c.HomeLatestTimelineQueryID
+	}
+	return DefaultHomeLatestTimelineQueryID
 }
 
 type umConfig Config
@@ -52,6 +79,9 @@ func upgradeConfig(helper up.Helper) {
 	helper.Copy(up.Str|up.Null, "pinned_tag")
 	helper.Copy(up.Str|up.Null, "archive_tag")
 	helper.Copy(up.Bool, "log_redacted_login_responses")
+	helper.Copy(up.Bool, "feed.enabled")
+	helper.Copy(up.Str, "feed.home_latest_timeline_query_id")
+	helper.Copy(up.Int, "feed.poll_interval_secs")
 }
 
 type DisplaynameParams struct {

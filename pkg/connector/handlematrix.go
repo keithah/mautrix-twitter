@@ -126,6 +126,11 @@ func (tc *TwitterConnector) GenerateTransactionID(userID id.UserID, roomID id.Ro
 }
 
 func (tc *TwitterClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.MatrixMessage) (message *bridgev2.MatrixMessageResponse, err error) {
+	// Feed rooms are read-only mirrors (v1): reject sends with a clear
+	// notice instead of treating the room as a DM conversation.
+	if IsFeedPortalID(msg.Portal.PortalKey.ID) {
+		return nil, bridgev2.WrapErrorInStatus(errors.New("feed rooms are read-only")).WithMessage("This feed room is read-only — posts cannot be sent to X from here.").WithIsCertain(true).WithSendNotice(true).WithErrorAsMessage()
+	}
 	tc.resyncDMBlock(ctx, msg.Portal)
 	conversationID := ParsePortalID(msg.Portal.ID)
 	content := msg.Content

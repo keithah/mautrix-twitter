@@ -88,6 +88,11 @@ func (tc *TwitterClient) fetchRESTMessagesForCursorMode(
 }
 
 func (tc *TwitterClient) FetchMessages(ctx context.Context, fetchParams bridgev2.FetchMessagesParams) (*bridgev2.FetchMessagesResponse, error) {
+	// Feed portals (home timeline mirror + breakouts) use the feed fetcher;
+	// everything below is DM backfill and must not see feed portal IDs.
+	if IsFeedPortalID(fetchParams.Portal.PortalKey.ID) {
+		return tc.feedFetchMessages(ctx, fetchParams)
+	}
 	conversationID := ParsePortalID(fetchParams.Portal.PortalKey.ID)
 	meta := fetchParams.Portal.Metadata.(*PortalMetadata)
 	cursorMode := parseRESTBackfillCursorMode(fetchParams.Cursor)

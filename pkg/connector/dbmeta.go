@@ -25,6 +25,7 @@ import (
 	"go.mau.fi/util/random"
 	"maunium.net/go/mautrix/bridgev2/database"
 
+	"go.mau.fi/mautrix-twitter/pkg/feed"
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow"
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/data/payload"
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/data/types"
@@ -59,6 +60,31 @@ type PortalMetadata struct {
 	UndecryptableKeyVersions []string `json:"undecryptable_key_versions,omitempty"`
 	// Sequence ID of the newest disappearing timer change or message whose timer was applied to the portal
 	DisappearTimerSequenceID string `json:"disappear_timer_sequence_id,omitempty"`
+
+	// Feed is set only on feed portals (home timeline mirror and per-author
+	// breakout rooms). See pkg/feed and feedportal.go.
+	Feed *FeedPortalMetadata `json:"feed,omitempty"`
+}
+
+// FeedPortalMetadata is stored on feed portals: room variables plus poll
+// state. Kept separate from DM fields so feed portals never look like
+// XChat conversations.
+type FeedPortalMetadata struct {
+	// Kind: "home" or "author".
+	Kind string `json:"kind,omitempty"`
+	// AuthorID is set for breakout rooms (the broken-out author's user id).
+	AuthorID string `json:"author_id,omitempty"`
+
+	// Variables are the per-room filters (blocked users etc.), edited from
+	// the management room via `feed set ...`.
+	Variables *feed.Variables `json:"variables,omitempty"`
+
+	// Poll state: newest tweet id delivered, and the last bottom cursor
+	// used for scroll backfill continuity.
+	LastTweetID   string `json:"last_tweet_id,omitempty"`
+	LastBottomCursor string `json:"last_bottom_cursor,omitempty"`
+	// LastError records the most recent poll/fetch failure for `feed status`.
+	LastError string `json:"last_error,omitempty"`
 }
 
 // CanUseXChat returns true if this conversation has encryption keys
