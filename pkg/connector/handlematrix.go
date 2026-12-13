@@ -956,6 +956,10 @@ func (tc *TwitterClient) HandleMatrixReadReceipt(ctx context.Context, msg *bridg
 }
 
 func (tc *TwitterClient) HandleMatrixEdit(ctx context.Context, edit *bridgev2.MatrixEdit) error {
+	// Feed rooms are read-only mirrors: never forward room mutations to X.
+	if edit.Portal != nil && IsFeedPortalID(edit.Portal.PortalKey.ID) {
+		return bridgev2.WrapErrorInStatus(errors.New("feed rooms are read-only")).WithMessage("This feed room is read-only — posts cannot be edited on X from here.").WithIsCertain(true).WithSendNotice(true).WithErrorAsMessage()
+	}
 	portalMeta := edit.Portal.Metadata.(*PortalMetadata)
 
 	// Editing is only supported for encrypted XChat conversations
@@ -1020,6 +1024,10 @@ func (tc *TwitterClient) HandleMatrixViewingChat(ctx context.Context, chat *brid
 }
 
 func (tc *TwitterClient) HandleMatrixDeleteChat(ctx context.Context, chat *bridgev2.MatrixDeleteChat) error {
+	// Feed rooms are read-only mirrors: never forward room mutations to X.
+	if chat.Portal != nil && IsFeedPortalID(chat.Portal.PortalKey.ID) {
+		return bridgev2.WrapErrorInStatus(errors.New("feed rooms are read-only")).WithMessage("This feed room is read-only — it cannot be deleted from X here.").WithIsCertain(true).WithSendNotice(true).WithErrorAsMessage()
+	}
 	if chat.Content.DeleteForEveryone {
 		return bridgev2.WrapErrorInStatus(errors.New("deleting chats for everyone is not supported on X")).WithIsCertain(true).WithErrorAsMessage().WithErrorReason(event.MessageStatusUnsupported).WithStatus(event.MessageStatusFail)
 	}
@@ -1048,6 +1056,10 @@ func (tc *TwitterClient) HandleMatrixDeleteChat(ctx context.Context, chat *bridg
 }
 
 func (tc *TwitterClient) HandleMatrixMessageRemove(ctx context.Context, msg *bridgev2.MatrixMessageRemove) error {
+	// Feed rooms are read-only mirrors: never forward room mutations to X.
+	if msg.Portal != nil && IsFeedPortalID(msg.Portal.PortalKey.ID) {
+		return bridgev2.WrapErrorInStatus(errors.New("feed rooms are read-only")).WithMessage("This feed room is read-only — posts cannot be deleted from X here.").WithIsCertain(true).WithSendNotice(true).WithErrorAsMessage()
+	}
 	conversationID := ParsePortalID(msg.Portal.ID)
 	if msg.TargetMessage == nil {
 		return bridgev2.ErrTargetMessageNotFound
@@ -1079,6 +1091,10 @@ func xchatMessageRemovalOpts(conversationID, sequenceID string) twittermeow.Dele
 }
 
 func (tc *TwitterClient) HandleMatrixRoomAvatar(ctx context.Context, msg *bridgev2.MatrixRoomAvatar) (bool, error) {
+	// Feed rooms are read-only mirrors: never forward room mutations to X.
+	if msg.Portal != nil && IsFeedPortalID(msg.Portal.PortalKey.ID) {
+		return false, bridgev2.WrapErrorInStatus(errors.New("feed rooms are read-only")).WithMessage("This feed room is read-only — its avatar cannot be changed on X.").WithIsCertain(true).WithSendNotice(true).WithErrorAsMessage()
+	}
 	if msg.Portal.RoomType == database.RoomTypeDM {
 		return false, bridgev2.ErrRoomMetadataNotAllowed
 	} else if isXChatGroupPortal(msg.Portal) {
@@ -1137,6 +1153,10 @@ func (tc *TwitterClient) handleXChatGroupAvatar(ctx context.Context, msg *bridge
 }
 
 func (tc *TwitterClient) HandleMatrixRoomName(ctx context.Context, msg *bridgev2.MatrixRoomName) (bool, error) {
+	// Feed rooms are read-only mirrors: never forward room mutations to X.
+	if msg.Portal != nil && IsFeedPortalID(msg.Portal.PortalKey.ID) {
+		return false, bridgev2.WrapErrorInStatus(errors.New("feed rooms are read-only")).WithMessage("This feed room is read-only — its name cannot be changed on X.").WithIsCertain(true).WithSendNotice(true).WithErrorAsMessage()
+	}
 	if msg.Portal.RoomType == database.RoomTypeDM {
 		return false, bridgev2.ErrRoomMetadataNotAllowed
 	} else if isXChatGroupPortal(msg.Portal) {
@@ -1194,6 +1214,10 @@ func (tc *TwitterClient) HandleMatrixPowerLevels(ctx context.Context, msg *bridg
 }
 
 func (tc *TwitterClient) HandleMatrixMembership(ctx context.Context, msg *bridgev2.MatrixMembershipChange) (*bridgev2.MatrixMembershipResult, error) {
+	// Feed rooms are read-only mirrors: never forward room mutations to X.
+	if msg.Portal != nil && IsFeedPortalID(msg.Portal.PortalKey.ID) {
+		return nil, bridgev2.WrapErrorInStatus(errors.New("feed rooms are read-only")).WithMessage("This feed room is read-only — membership cannot be changed on X.").WithIsCertain(true).WithSendNotice(true).WithErrorAsMessage()
+	}
 	if msg.Portal.RoomType == database.RoomTypeDM {
 		return nil, nil
 	}
@@ -1343,6 +1367,10 @@ func (tc *TwitterClient) HandleMatrixAcceptMessageRequest(ctx context.Context, m
 }
 
 func (tc *TwitterClient) HandleMatrixBlockUser(ctx context.Context, msg *bridgev2.MatrixBlockUser) error {
+	// Feed rooms are read-only mirrors: never forward room mutations to X.
+	if msg.Portal != nil && IsFeedPortalID(msg.Portal.PortalKey.ID) {
+		return bridgev2.WrapErrorInStatus(errors.New("feed rooms are read-only")).WithMessage("This feed room is read-only — users cannot be blocked from X here.").WithIsCertain(true).WithSendNotice(true).WithErrorAsMessage()
+	}
 	if msg.Content.ReportSpam {
 		return bridgev2.WrapErrorInStatus(errors.New("reporting spam is not supported on X")).WithIsCertain(true).WithErrorAsMessage().WithErrorReason(event.MessageStatusUnsupported).WithStatus(event.MessageStatusFail)
 	}
@@ -1435,6 +1463,10 @@ func withoutNotice(err error) error {
 }
 
 func (tc *TwitterClient) HandleMatrixDisappearingTimer(ctx context.Context, msg *bridgev2.MatrixDisappearingTimer) (bool, error) {
+	// Feed rooms are read-only mirrors: never forward room mutations to X.
+	if msg.Portal != nil && IsFeedPortalID(msg.Portal.PortalKey.ID) {
+		return false, bridgev2.WrapErrorInStatus(errors.New("feed rooms are read-only")).WithMessage("This feed room is read-only — disappearing timers are not supported here.").WithIsCertain(true).WithSendNotice(true).WithErrorAsMessage()
+	}
 	if !msg.Portal.Metadata.(*PortalMetadata).CanUseXChat() {
 		return false, fmt.Errorf("disappearing messages are only supported in encrypted X chats")
 	}
