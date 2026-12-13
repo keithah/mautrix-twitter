@@ -174,16 +174,21 @@ func (tc *TwitterClient) convertFeedPost(ctx context.Context, portal *bridgev2.P
 			continue
 		}
 		c.Body += "\n" + post.Permalink
-		if c.FormattedBody != "" {
-			c.FormattedBody += "<br><a href=\"" + post.Permalink + "\">" + post.Permalink + "</a>"
-		} else {
-			c.EnsureHasHTML()
-			// EnsureHasHTML escaped the plain body into HTML if Format
-			// was unset; rebuild formatted body with a linked permalink.
-			c.FormattedBody = strings.Replace(c.FormattedBody, post.Permalink, "<a href=\""+post.Permalink+"\">"+post.Permalink+"</a>", 1)
-		}
-		if c.Format == "" {
+		link := "<a href=\"" + post.Permalink + "\">" + post.Permalink + "</a>"
+		switch {
+		case c.FormattedBody != "":
+			// Rich HTML already rendered (mentions/links/forward notice):
+			// append the linked permalink, don't re-render.
+			c.FormattedBody += "<br>" + link
 			c.Format = event.FormatHTML
+		case c.MsgType.IsMedia():
+			// Media caption lives in Body; EnsureHasHTML would move it
+			// to FileName and blank Body. Render manually instead.
+			c.Format = event.FormatHTML
+			c.FormattedBody = strings.Replace(event.TextToHTML(c.Body), post.Permalink, link, 1)
+		default:
+			c.Format = event.FormatHTML
+			c.FormattedBody = strings.Replace(event.TextToHTML(c.Body), post.Permalink, link, 1)
 		}
 		break
 	}
