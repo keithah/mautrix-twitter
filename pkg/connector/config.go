@@ -79,9 +79,9 @@ func upgradeConfig(helper up.Helper) {
 	helper.Copy(up.Str|up.Null, "pinned_tag")
 	helper.Copy(up.Str|up.Null, "archive_tag")
 	helper.Copy(up.Bool, "log_redacted_login_responses")
-	helper.Copy(up.Bool, "feed.enabled")
-	helper.Copy(up.Str, "feed.home_latest_timeline_query_id")
-	helper.Copy(up.Int, "feed.poll_interval_secs")
+	helper.Copy(up.Bool, "feed", "enabled")
+	helper.Copy(up.Str, "feed", "home_latest_timeline_query_id")
+	helper.Copy(up.Int, "feed", "poll_interval_secs")
 }
 
 type DisplaynameParams struct {
