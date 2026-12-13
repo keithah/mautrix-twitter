@@ -98,6 +98,13 @@ func (tc *TwitterClient) ensureFeedPortal(ctx context.Context, key networkid.Por
 		// room state matches.
 		portal.UpdateInfo(ctx, tc.feedChatInfo(portal), tc.userLogin, nil, time.Time{})
 	}
+	if portal.MXID != "" {
+		if dp := tc.userLogin.User.DoublePuppet(ctx); dp != nil {
+			if err := dp.EnsureJoined(ctx, portal.MXID); err != nil {
+				zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to ensure login owner joined feed room")
+			}
+		}
+	}
 	// Best-effort: put the feed room in the login's personal filtering
 	// space, like DM portals created via the resync path.
 	if portal.MXID != "" && !portal.InSpace {
