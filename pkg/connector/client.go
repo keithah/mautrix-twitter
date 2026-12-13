@@ -842,21 +842,29 @@ func (tc *TwitterClient) Disconnect() {
 	// the flag: a still-finishing connect checks ctx.Err() under
 	// the same lock before clearing the flag, so serializing the
 	// cancel first closes the race where it clears the flag after
-	// Disconnect set it. Then stop any poller installed before
-	// Disconnect returns.
+	// Disconnect set it. captureConnectCancel reads the slot under
+	// connectLock (its writer's lock) before we release feedPollLock.
 	tc.feedPollLock.Lock()
-	cancel := tc.connectCancel
+	cancel := tc.captureConnectCancel()
 	tc.feedPollDisconnected = true
-	tc.feedPollLock.Unlock()
 	if cancel != nil {
 		cancel()
 	}
-	// The connect-lock cancel above covers the generation that was
-	// current when we took feedPollLock; cancelConnect also clears
-	// the slot for any generation installed in between.
+	tc.feedPollLock.Unlock()
+	// stopFeedPoller waits for the installed generation to exit;
+	// cancelConnect also covers any generation installed between
+	// the capture and now.
 	tc.stopFeedPoller()
 	tc.cancelConnect()
 	tc.client.Disconnect()
+}
+
+// captureConnectCancel reads (without clearing) the current
+// connect cancel func under connectLock.
+func (tc *TwitterClient) captureConnectCancel() context.CancelFunc {
+	tc.connectLock.Lock()
+	defer tc.connectLock.Unlock()
+	return tc.connectCancel
 }
 
 func (tc *TwitterClient) IsLoggedIn() bool {

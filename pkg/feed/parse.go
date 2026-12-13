@@ -145,6 +145,22 @@ func parseThreadModule(entryID string, content gjson.Result, page *Page) {
 }
 
 // parseTweetResult converts a tweet_results.result GraphQL node into a Post.
+// noteMediaIndices returns the note entity_set indices for the
+// media item with the same ID, or nil when absent.
+func noteMediaIndices(noteEnt gjson.Result, media *types.AttachmentInfo) []int {
+	if media == nil || !noteEnt.Exists() {
+		return nil
+	}
+	if ent := parseEntities(noteEnt); ent != nil {
+		for i := range ent.Media {
+			if ent.Media[i].IDStr == media.IDStr && len(ent.Media[i].Indices) >= 2 {
+				return ent.Media[i].Indices
+			}
+		}
+	}
+	return nil
+}
+
 func parseTweetResult(res gjson.Result) *Post {
 	if !res.Exists() {
 		return nil
@@ -242,7 +258,11 @@ func parseTweetResult(res gjson.Result) *Post {
 		post.Media = make([]*types.AttachmentInfo, 0, len(ext.Media))
 		for i := range ext.Media {
 			if usingNoteText {
-				ext.Media[i].Indices = nil
+				// Extended indices point into the preview text.
+				// Adopt the note entity_set indices for the same
+				// media item (note coordinates) when present, so
+				// the converter removes the t.co link; else clear.
+				ext.Media[i].Indices = noteMediaIndices(noteEnt, &ext.Media[i])
 			}
 			post.Media = append(post.Media, &ext.Media[i])
 		}

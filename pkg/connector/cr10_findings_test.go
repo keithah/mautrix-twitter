@@ -75,17 +75,22 @@ func TestForwardCoverageIgnoresBundledItems(t *testing.T) {
 }
 
 func TestRetryContinuationConditionalOnOrigin(t *testing.T) {
+	// Superseded by the generation-guarded continuation
+	// (TestRetryContinuationSameOriginRecaptureGuard): captures bump
+	// the generation, so a stale scan's continuation is a no-op.
 	fm := &FeedPortalMetadata{}
 	recordRetryOrigin(fm, "120", "B1")
+	gen := retryGenerationOf(fm, "120")
 	// Backfill recaptures on a newer page meanwhile.
 	recordRetryOrigin(fm, "120", "B9")
 	// Stale scan continuation (started from B1) must not overwrite.
-	recordRetryContinuationIfOrigin(fm, "120", "B1", "B3")
+	recordRetryContinuationGuarded(fm, "120", gen, "B1", "B3")
 	if got := retryOriginOf(fm, "120"); got != "B9" {
 		t.Fatalf("origin = %q, want B9 preserved", got)
 	}
-	// Matching origin advances normally.
-	recordRetryContinuationIfOrigin(fm, "120", "B9", "B3")
+	// Matching generation advances normally.
+	gen2 := retryGenerationOf(fm, "120")
+	recordRetryContinuationGuarded(fm, "120", gen2, "B9", "B3")
 	if got := retryOriginOf(fm, "120"); got != "B3" {
 		t.Fatalf("origin = %q, want B3 after matching continuation", got)
 	}

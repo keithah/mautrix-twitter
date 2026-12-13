@@ -14,6 +14,7 @@ package connector
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -340,6 +341,29 @@ func retryJobContains(ids []string, id string) bool {
 	return false
 }
 
+// inRangeMatchingPosts returns author-matching posts inside the
+// checkpoint's range: out-of-range matches carry no outcome in
+// windowSettled and must not block cursor advancement.
+func inRangeMatchingPosts(posts []*feed.Post, cp *BreakoutCheckpoint, authorID string) []*feed.Post {
+	var out []*feed.Post
+	for _, post := range matchingPosts(posts, authorID) {
+		if cp == nil || cp.contains(post.ID) {
+			out = append(out, post)
+		}
+	}
+	return out
+}
+
+// parsePollIntervalValue parses the whole trimmed value as an
+// integer (Sscanf would accept "1.5" as 1), then bounds-checks.
+func parsePollIntervalValue(value string) (int, bool) {
+	secs, err := strconv.Atoi(strings.TrimSpace(value))
+	if err != nil || !validPollIntervalSecs(secs) {
+		return 0, false
+	}
+	return secs, true
+}
+
 func postIDs(posts []*feed.Post) []string {
 	out := make([]string, 0, len(posts))
 	for _, p := range posts {
@@ -578,6 +602,12 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 		replayRes = collectPollPagesFrom(func(cursor string) (*feed.Page, error) {
 			return tc.fetchTimelinePage(ctx, 50, cursor)
 		}, cp.Cursor, cp.FromID, maxPollCatchupPages)
+		if replayRes.FetchErr != nil {
+			// Record before the partial-delivery decision so the
+			// poll-tail revision clear cannot erase it (finding:
+			// latest observed replay failure stays visible).
+			setLastError(&tc.feedVarsLock, feedMetaOf(home), replayRes.FetchErr.Error())
+		}
 		hasReplayRes = true
 		replayScanComplete = pollStopCompleted(replayRes.Reason)
 		if replayScanComplete {
@@ -601,10 +631,12 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 	// vs network failure must stay distinguishable in feed status).
 	fetchErr := scan.FetchErr
 	completed := pollStopCompleted(stopReason)
-	if stopBefore == "" {
-		// No watermark yet (first seed): a non-empty scan is complete
-		// by definition; an empty capped scan still keeps its cursor.
-		completed = stopReason != stopCapMore && stopReason != stopError
+	if stopBefore == "" && prevWatermark == "" {
+		// True first seed only: same rule as a watermarked scan
+		// (caught-up/exhausted complete; cap/error/repeated keep
+		// pending). A repeated cursor proves nothing about the
+		// remaining history.
+		completed = pollStopCompleted(stopReason)
 	}
 	if fetchErr != nil && len(posts) == 0 {
 		log.Warn().Err(fetchErr).Msg("Feed poll fetch failed; feed paused this cycle")
@@ -710,7 +742,10 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 				bm.BreakoutCheckpoint = cp
 			}
 			cp.extend(oldest, newest, scan.OriginCursor, postIDs(matchingPosts(posts, bm.AuthorID)))
-			if err := bp.Save(ctx); err != nil {
+			var saveErr error
+			withFeedVarsLock(&tc.feedVarsLock, func() { saveErr = bp.Save(ctx) })
+			if saveErr != nil {
+				err := saveErr
 				// Breakout checkpoint not durable: keep the same
 				// window pending on home's checkpoint too, so a
 				// restart cannot lose it after home advances.
@@ -722,7 +757,7 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 						fmHome.BreakoutCheckpoint = hcp
 					}
 					hcp.extend(oldest, newest, scan.OriginCursor, postIDs(matchingPosts(posts, bm.AuthorID)))
-					_ = home.Save(ctx)
+					withFeedVarsLock(&tc.feedVarsLock, func() { _ = home.Save(ctx) })
 				}
 			}
 		}
@@ -744,7 +779,7 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 			// origin can point below the new posts and never fetch
 			// them).
 			cp.extend(oldest, newest, scan.OriginCursor, postIDs(posts))
-			_ = home.Save(ctx)
+			withFeedVarsLock(&tc.feedVarsLock, func() { _ = home.Save(ctx) })
 		}
 	}
 	homeVars := tc.feedVariables(home)
@@ -803,6 +838,10 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 				continue
 			}
 			snap := retrySnapshotLocked(&tc.feedVarsLock, bm)
+			genSnap := map[string]uint64{}
+			for _, id := range snap.RetryIDs {
+				genSnap[id] = retryGenerationOf(snap, id)
+			}
 			retryIDs := snap.RetryIDs
 			var cp *BreakoutCheckpoint
 			if bm.BreakoutCheckpoint != nil && bm.BreakoutCheckpoint.needsReplay() {
@@ -834,6 +873,9 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 					setLastError(&tc.feedVarsLock, bm, res.FetchErr.Error())
 					continue
 				}
+				if res.FetchErr != nil {
+					setLastError(&tc.feedVarsLock, bm, res.FetchErr.Error())
+				}
 				// Capped window: deliver the retry IDs found in it
 				// first (below), then continue only the unreached
 				// IDs from the bottom cursor.
@@ -863,7 +905,7 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 					filteredBP := tc.feedVariables(bp).Filter([]*feed.Post{post})
 					if len(filteredBP) == 0 {
 						if !job.isCheckpoint && clearRetryLocked(&tc.feedVarsLock, bm, post.ID) {
-							_ = bp.Save(ctx)
+							withFeedVarsLock(&tc.feedVarsLock, func() { _ = bp.Save(ctx) })
 						}
 						if job.isCheckpoint && cp != nil && cp.contains(post.ID) {
 							cp.settle(post.ID)
@@ -880,7 +922,7 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 				if job.isCheckpoint && cp != nil {
 					if pollStopCompleted(res.Reason) {
 						cp.Covered = true
-					} else if res.Reason == stopCapMore && res.BottomCursor != "" && windowFullySettled(matchingPosts(res.Posts, bm.AuthorID), windowSettled) {
+					} else if res.Reason == stopCapMore && res.BottomCursor != "" && windowFullySettled(inRangeMatchingPosts(res.Posts, cp, bm.AuthorID), windowSettled) {
 						cp.Cursor = res.BottomCursor
 					}
 				}
@@ -898,19 +940,32 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 					changedRetry := false
 					for _, id := range job.retryIDs {
 						if !found[id] {
-							recordRetryContinuationIfOriginLocked(&tc.feedVarsLock, bm, id, job.origin, res.BottomCursor)
+							recordRetryContinuationGuardedLocked(&tc.feedVarsLock, bm, id, genSnap[id], job.origin, res.BottomCursor)
 							changedRetry = true
 						}
 					}
 					if changedRetry {
-						_ = bp.Save(ctx)
+						withFeedVarsLock(&tc.feedVarsLock, func() { _ = bp.Save(ctx) })
 					}
+				}
+				if res.Reason == stopExhausted {
+					// Terminal scan from a valid origin: IDs it did
+					// not find (e.g. deleted posts) retire instead
+					// of re-scanning every poll forever.
+					found := make(map[string]bool, len(res.Posts))
+					for _, post := range res.Posts {
+						if post != nil {
+							found[post.ID] = true
+						}
+					}
+					retireUnreachedRetriesLocked(&tc.feedVarsLock, bm, found, job.origin, res.Reason)
+					withFeedVarsLock(&tc.feedVarsLock, func() { _ = bp.Save(ctx) })
 				}
 			}
 			if cp != nil && !cp.needsReplay() {
 				bm.BreakoutCheckpoint = nil
 			}
-			_ = bp.Save(ctx)
+			withFeedVarsLock(&tc.feedVarsLock, func() { _ = bp.Save(ctx) })
 		}
 	}
 
@@ -928,7 +983,7 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 		// reachable from the un-advanced cursor / its retry origin.
 		if fmC := feedMetaOf(home); fmC != nil && fmC.BreakoutCheckpoint != nil && fmC.BreakoutCheckpoint.matchesRange(replayRangeFrom, replayRangeTo, replayRangeCursor) {
 			fmC.BreakoutCheckpoint.Cursor = replayRes.BottomCursor
-			_ = home.Save(ctx)
+			withFeedVarsLock(&tc.feedVarsLock, func() { _ = home.Save(ctx) })
 		}
 		goto afterHomeReplay
 	}
@@ -954,7 +1009,9 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 					bm.BreakoutCheckpoint = cp
 				}
 				cp.extend(post.ID, post.ID, originForPost(replayRes, replayRes.Posts, post), []string{post.ID})
-				if err := bp.Save(ctx); err != nil {
+				var saveErr error
+				withFeedVarsLock(&tc.feedVarsLock, func() { saveErr = bp.Save(ctx) })
+				if saveErr != nil {
 					retainFailed = true
 				}
 			}
@@ -1002,7 +1059,7 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 				fmR.BreakoutCheckpoint.Cursor = replayRes.BottomCursor
 			}
 		}
-		_ = home.Save(ctx)
+		withFeedVarsLock(&tc.feedVarsLock, func() { _ = home.Save(ctx) })
 	}
 afterHomeReplay:
 	// Home retry replay: separate bounded scans from recorded page
@@ -1011,7 +1068,12 @@ afterHomeReplay:
 	// even when breakout lookup failed: home delivery does not
 	// depend on breakout enumeration.
 	{
-		if snap := retrySnapshotLocked(&tc.feedVarsLock, feedMetaOf(home)); len(snap.RetryIDs) > 0 {
+		snap := retrySnapshotLocked(&tc.feedVarsLock, feedMetaOf(home))
+		if len(snap.RetryIDs) > 0 {
+			genSnap := map[string]uint64{}
+			for _, id := range snap.RetryIDs {
+				genSnap[id] = retryGenerationOf(snap, id)
+			}
 			for origin, ids := range retryGroupsByOrigin(snap) {
 				stop := lowestRetryID(ids)
 				res := collectPollPagesFrom(func(cursor string) (*feed.Page, error) {
@@ -1020,6 +1082,9 @@ afterHomeReplay:
 				if res.FetchErr != nil && len(res.Posts) == 0 {
 					setLastError(&tc.feedVarsLock, feedMetaOf(home), res.FetchErr.Error())
 					continue
+				}
+				if res.FetchErr != nil {
+					setLastError(&tc.feedVarsLock, feedMetaOf(home), res.FetchErr.Error())
 				}
 				tc.cacheFeedAuthors(res.Posts)
 				for _, post := range res.Posts {
@@ -1033,7 +1098,7 @@ afterHomeReplay:
 						// (deliverFeedPostBatch's filtered path does
 						// not clear by itself for non-retry callers).
 						if clearRetryLocked(&tc.feedVarsLock, feedMetaOf(home), post.ID) {
-							_ = home.Save(ctx)
+							withFeedVarsLock(&tc.feedVarsLock, func() { _ = home.Save(ctx) })
 						}
 						continue
 					}
@@ -1051,13 +1116,23 @@ afterHomeReplay:
 					changedRetry := false
 					for _, id := range ids {
 						if !found[id] {
-							recordRetryContinuationIfOriginLocked(&tc.feedVarsLock, feedMetaOf(home), id, origin, res.BottomCursor)
+							recordRetryContinuationGuardedLocked(&tc.feedVarsLock, feedMetaOf(home), id, genSnap[id], origin, res.BottomCursor)
 							changedRetry = true
 						}
 					}
 					if changedRetry {
-						_ = home.Save(ctx)
+						withFeedVarsLock(&tc.feedVarsLock, func() { _ = home.Save(ctx) })
 					}
+				}
+				if res.Reason == stopExhausted {
+					found := make(map[string]bool, len(res.Posts))
+					for _, post := range res.Posts {
+						if post != nil {
+							found[post.ID] = true
+						}
+					}
+					retireUnreachedRetriesLocked(&tc.feedVarsLock, feedMetaOf(home), found, origin, res.Reason)
+					withFeedVarsLock(&tc.feedVarsLock, func() { _ = home.Save(ctx) })
 				}
 			}
 		}
@@ -1107,8 +1182,10 @@ afterHomeReplay:
 			changed = true
 		}
 		if changed {
-			if err := home.Save(ctx); err != nil {
-				log.Warn().Err(err).Msg("Failed to save feed poll state")
+			var saveErr error
+			withFeedVarsLock(&tc.feedVarsLock, func() { saveErr = home.Save(ctx) })
+			if saveErr != nil {
+				log.Warn().Err(saveErr).Msg("Failed to save feed poll state")
 			}
 		}
 	}
@@ -1202,7 +1279,7 @@ func (tc *TwitterClient) deliverFeedPostBatch(ctx context.Context, portal *bridg
 		// persist so the poller stops reselecting it every poll.
 		// Ordinary filtered posts change nothing and write nothing.
 		if isRetry && clearRetryLocked(&tc.feedVarsLock, fm, post.ID) {
-			_ = portal.Save(ctx)
+			withFeedVarsLock(&tc.feedVarsLock, func() { _ = portal.Save(ctx) })
 		}
 		return true
 	}
@@ -1261,7 +1338,7 @@ func (tc *TwitterClient) deliverFeedPostBatch(ctx context.Context, portal *bridg
 		// the watermark advances nothing, and losing the clear on
 		// restart would resurrect it forever.
 		if cleared || advanced {
-			_ = portal.Save(ctx)
+			withFeedVarsLock(&tc.feedVarsLock, func() { _ = portal.Save(ctx) })
 		}
 	}
 	if queued != nil {
@@ -1294,7 +1371,7 @@ func (tc *TwitterClient) recordFeedConversionFailure(ctx context.Context, portal
 	// failed ID (especially replacing an empty stop) would make
 	// the next poll stop early and skip the gap's older posts.
 	// Retry scans recover from RetryIDs + origins instead.
-	_ = portal.Save(ctx)
+	withFeedVarsLock(&tc.feedVarsLock, func() { _ = portal.Save(ctx) })
 }
 
 func fmIsRetry(portal *bridgev2.Portal, postID string) bool {
@@ -1626,8 +1703,8 @@ func replyFeedSet(ce *commands.Event, tc *TwitterClient) {
 			ce.Reply("`poll_interval` is login-wide and read from the home room only. Use `feed set poll_interval <secs>` (no --room) or `--room home`.")
 			return
 		}
-		var secs int
-		if _, serr := fmt.Sscanf(value, "%d", &secs); serr != nil || !validPollIntervalSecs(secs) {
+		secs, okSecs := parsePollIntervalValue(value)
+		if !okSecs {
 			ce.Reply("`poll_interval` expects a positive number of seconds (max %d).", maxPollIntervalSecs)
 			return
 		}
@@ -1636,6 +1713,9 @@ func replyFeedSet(ce *commands.Event, tc *TwitterClient) {
 		// and would deadlock on feedVarsLock (held above). Report the
 		// saved value and the connector default computed lock-free.
 		ce.Reply("Poll interval set to %ds (applies on next poller restart/reconnect; connector config default is %ds).", secs, connectorFeedPollDefaultSecs(tc.connector.Config.Feed.PollIntervalSecs))
+		// feedVarsLock is held by this handler for the whole switch,
+		// so this save marshals under the same lock that guards
+		// RetryOrigins (no withFeedVarsLock: it would deadlock).
 		if err := home.Save(ce.Ctx); err != nil {
 			ce.Reply("Saved in memory but failed to persist: %v", err)
 			return
@@ -1645,6 +1725,7 @@ func replyFeedSet(ce *commands.Event, tc *TwitterClient) {
 		ce.Reply("Unknown key `%s`. Keys: blocked_users, blocked_keywords, include_replies, include_reposts, only_followed, poll_interval.", key)
 		return
 	}
+	// Held-lock save (see poll_interval note above).
 	if err := home.Save(ce.Ctx); err != nil {
 		ce.Reply("Failed to save feed variables: %v", err)
 		return

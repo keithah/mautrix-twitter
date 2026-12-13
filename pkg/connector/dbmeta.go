@@ -111,6 +111,12 @@ type FeedPortalMetadata struct {
 	// fetched the page containing it, so retries can resume from a
 	// page that can actually contain them (never at/below them).
 	RetryOrigins map[string]string `json:"retry_origins,omitempty"`
+
+	// RetryGenerations bumps on every capture (recordRetryOrigin),
+	// including same-origin recaptures. Continuation writes are
+	// guarded by the generation the scan started from, so a stale
+	// scan cannot overwrite a fresher capture.
+	RetryGenerations map[string]uint64 `json:"-"`
 	// LastError records the most recent poll/fetch failure for `feed status`.
 	LastError string `json:"last_error,omitempty"`
 	// LastErrorRev bumps on every setLastError; backfill
@@ -302,6 +308,12 @@ func clearRetry(fm *FeedPortalMetadata, id string) bool {
 			fm.RetryOrigins = nil
 		}
 	}
+	if fm.RetryGenerations != nil {
+		delete(fm.RetryGenerations, id)
+		if len(fm.RetryGenerations) == 0 {
+			fm.RetryGenerations = nil
+		}
+	}
 	return removed
 }
 
@@ -411,6 +423,14 @@ func (cp *BreakoutCheckpoint) extend(oldest, newest, originCursor string, unsett
 	cp.addUnsettled(unsettled...)
 }
 
+// retryGenerationOf returns the capture generation for a retry ID.
+func retryGenerationOf(fm *FeedPortalMetadata, id string) uint64 {
+	if fm == nil || fm.RetryGenerations == nil {
+		return 0
+	}
+	return fm.RetryGenerations[id]
+}
+
 // recordRetryOrigin adds a rejected post ID with the cursor of the
 // page that contained it (deduped, sorted).
 func recordRetryOrigin(fm *FeedPortalMetadata, id, origin string) {
@@ -435,6 +455,10 @@ func recordRetryOrigin(fm *FeedPortalMetadata, id, origin string) {
 	// it would leave a stale continuation cursor that can never
 	// reach a post recaptured at the head.
 	fm.RetryOrigins[id] = origin
+	if fm.RetryGenerations == nil {
+		fm.RetryGenerations = make(map[string]uint64)
+	}
+	fm.RetryGenerations[id]++
 }
 
 // recordRetryContinuation advances a retry's origin to the bottom
@@ -469,38 +493,81 @@ func recordRetryContinuationLocked(locker retryLocker, fm *FeedPortalMetadata, i
 	recordRetryContinuation(fm, id, bottomCursor)
 }
 
-// recordRetryContinuationIfOrigin advances a retry origin only
-// when it still equals the origin the scan started from; a newer
-// capture (backfill) wins over a stale scan's bottom cursor.
-func recordRetryContinuationIfOrigin(fm *FeedPortalMetadata, id, expectedOrigin, bottomCursor string) {
+// recordRetryContinuationGuarded advances a retry origin only
+// when neither origin nor capture generation changed since the
+// scan started; a fresher capture always wins.
+func recordRetryContinuationGuarded(fm *FeedPortalMetadata, id string, generation uint64, expectedOrigin, bottomCursor string) {
 	if fm == nil || id == "" {
-		return
-	}
-	if bottomCursor == "" {
-		// Exhausted stale scan: only clear if origin unchanged.
-		if retryOriginOf(fm, id) == expectedOrigin {
-			clearRetry(fm, id)
-		}
 		return
 	}
 	if !postIDInRetry(fm, id) {
 		return
 	}
+	if retryGenerationOf(fm, id) != generation {
+		return
+	}
 	if retryOriginOf(fm, id) != expectedOrigin {
+		return
+	}
+	if bottomCursor == "" {
+		clearRetry(fm, id)
 		return
 	}
 	recordRetryContinuation(fm, id, bottomCursor)
 }
 
-// recordRetryContinuationIfOriginLocked is the conditional
+// retireUnreachedRetries clears retry IDs a terminal (exhausted)
+// scan from their valid origin did not find (e.g. deleted posts),
+// keeping found IDs and all non-terminal outcomes untouched.
+func retireUnreachedRetries(fm *FeedPortalMetadata, found map[string]bool, scanOrigin string, reason pollStopReason) {
+	if fm == nil || reason != stopExhausted {
+		return
+	}
+	for _, id := range append([]string(nil), fm.RetryIDs...) {
+		if found[id] {
+			continue
+		}
+		if retryOriginOf(fm, id) != scanOrigin {
+			continue
+		}
+		clearRetry(fm, id)
+	}
+}
+
+// recordRetryContinuationGuardedLocked is the guarded
 // continuation under the shared retry lock.
-func recordRetryContinuationIfOriginLocked(locker retryLocker, fm *FeedPortalMetadata, id, expectedOrigin, bottomCursor string) {
+func recordRetryContinuationGuardedLocked(locker retryLocker, fm *FeedPortalMetadata, id string, generation uint64, expectedOrigin, bottomCursor string) {
 	if fm == nil || id == "" {
 		return
 	}
 	locker.Lock()
 	defer locker.Unlock()
-	recordRetryContinuationIfOrigin(fm, id, expectedOrigin, bottomCursor)
+	recordRetryContinuationGuarded(fm, id, generation, expectedOrigin, bottomCursor)
+}
+
+// retireUnreachedRetriesLocked is the locked terminal-scan
+// retirement.
+func retireUnreachedRetriesLocked(locker retryLocker, fm *FeedPortalMetadata, found map[string]bool, scanOrigin string, reason pollStopReason) {
+	if fm == nil {
+		return
+	}
+	locker.Lock()
+	defer locker.Unlock()
+	retireUnreachedRetries(fm, found, scanOrigin, reason)
+}
+
+// retryGenerationsSnapshot copies generations under the lock.
+func retryGenerationsSnapshot(locker retryLocker, fm *FeedPortalMetadata) map[string]uint64 {
+	out := make(map[string]uint64)
+	if fm == nil {
+		return out
+	}
+	locker.Lock()
+	defer locker.Unlock()
+	for id, gen := range fm.RetryGenerations {
+		out[id] = gen
+	}
+	return out
 }
 
 // withFeedVarsLock runs fn while holding the shared feed lock.
@@ -588,6 +655,12 @@ func retrySnapshotLocked(locker retryLocker, fm *FeedPortalMetadata) *FeedPortal
 		out.RetryOrigins = make(map[string]string, len(fm.RetryOrigins))
 		for k, v := range fm.RetryOrigins {
 			out.RetryOrigins[k] = v
+		}
+	}
+	if fm.RetryGenerations != nil {
+		out.RetryGenerations = make(map[string]uint64, len(fm.RetryGenerations))
+		for k, v := range fm.RetryGenerations {
+			out.RetryGenerations[k] = v
 		}
 	}
 	return out

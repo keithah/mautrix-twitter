@@ -195,8 +195,10 @@ func (tc *TwitterClient) ensureFeedPortal(ctx context.Context, key networkid.Por
 	}
 	if meta.Feed == nil {
 		meta.Feed = &FeedPortalMetadata{Kind: kind, AuthorID: authorID}
-		if err := portal.Save(ctx); err != nil {
-			return nil, fmt.Errorf("save feed portal metadata: %w", err)
+		var saveErr error
+		withFeedVarsLock(&tc.feedVarsLock, func() { saveErr = portal.Save(ctx) })
+		if saveErr != nil {
+			return nil, fmt.Errorf("save feed portal metadata: %w", saveErr)
 		}
 	}
 	// Create the Matrix room synchronously on first sight. Queued message
@@ -366,10 +368,10 @@ func (tc *TwitterClient) feedEventSender(post *feed.Post) bridgev2.EventSender {
 }
 
 // backfillPostSendable reports whether bridgev2's forward sender
-// will keep this post: forward fetches drop everything before the
-// anchor. Posts at/before the anchor must not be indexed as thread
-// roots for later replies in the same batch (the sender drops
-// them; a thread reference to a missing root dangles).
+// will keep this post by tweet-ID order (kept for the covered-
+// prefix commit, where ID order defines the boundary). Thread-root
+// indexing uses the timestamp predicate below instead: the sender
+// cuts off by timestamp, not by ID.
 func backfillPostSendable(post *feed.Post, forward bool, anchorID string) bool {
 	if post == nil {
 		return false
@@ -378,6 +380,22 @@ func backfillPostSendable(post *feed.Post, forward bool, anchorID string) bool {
 		return true
 	}
 	return compareTweetIDs(post.ID, anchorID) >= 0
+}
+
+// backfillPostSendableTS matches the pinned sender's forward cutoff
+// (portalbackfill.cutoffMessages): messages with a timestamp
+// strictly before the anchor's stored timestamp are dropped; a
+// same-second post with a lower ID is KEPT (verified in pinned
+// bridgev2). Indexing roots uses this predicate; anchor-ID dedup
+// stays separate.
+func backfillPostSendableTS(post *feed.Post, forward bool, anchorTS time.Time) bool {
+	if post == nil {
+		return false
+	}
+	if !forward || anchorTS.IsZero() {
+		return true
+	}
+	return !post.CreatedAt.Before(anchorTS)
 }
 
 // coveredPrefixID returns the watermark-safe commit boundary for a
@@ -462,8 +480,10 @@ func (tc *TwitterClient) feedFetchMessages(ctx context.Context, params bridgev2.
 	// The anchor's stored ID is portal-scoped in breakouts; key the dedup
 	// by its bare tweet ID so the anchor post itself is actually removed.
 	anchorID := ""
+	var anchorTS time.Time
 	if params.Forward && params.AnchorMessage != nil {
 		anchorID = bareTweetID(string(params.AnchorMessage.ID))
+		anchorTS = params.AnchorMessage.Timestamp
 		seen := map[string]bool{anchorID: true}
 		posts = feed.DedupAfter(posts, seen)
 	}
@@ -490,7 +510,7 @@ func (tc *TwitterClient) feedFetchMessages(ctx context.Context, params bridgev2.
 		// before the anchor is dropped by bridgev2, and a later
 		// reply threading under it would reference a missing root.
 		// Stored roots already in the portal stay resolvable via DB.
-		if backfillPostSendable(p, params.Forward, anchorID) {
+		if backfillPostSendableTS(p, params.Forward, anchorTS) {
 			batchIDs[p.ID] = feedMessageID(string(portal.PortalKey.ID), p.ID)
 		}
 		msgs = append(msgs, &bridgev2.BackfillMessage{
