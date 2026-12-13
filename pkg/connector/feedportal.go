@@ -312,18 +312,40 @@ func feedAuthorLabel(post *feed.Post) (string, string) {
 	return name, handle
 }
 
+// resolveProfileURL builds a WORKING profile URL. x.com/<numeric-id>
+// returns 404 (verified live), and /i/user/<id> bounces guests to a
+// login wall — so the screen name must be resolved from the author
+// record or the user cache. Last resort: the post permalink's
+// handle (PermalinkFor uses "i" when unknown).
+func (tc *TwitterClient) resolveProfileURL(post *feed.Post) string {
+	if post == nil {
+		return "https://x.com/"
+	}
+	eff := post.EffectiveAuthor()
+	if eff.Author != nil && eff.Author.ScreenName != "" {
+		return "https://x.com/" + eff.Author.ScreenName
+	}
+	if sn := tc.screenNameForID(eff.AuthorID); sn != "" {
+		return "https://x.com/" + sn
+	}
+	if eff.Permalink != "" {
+		// https://x.com/<handle>/status/<id> — reuse its handle part,
+		// unless it's the "i" placeholder (no handle known).
+		rest := strings.TrimPrefix(eff.Permalink, "https://x.com/")
+		if i := strings.Index(rest, "/status/"); i > 0 && rest[:i] != "i" {
+			return "https://x.com/" + rest[:i]
+		}
+	}
+	return "https://x.com/i/status/" + eff.ID
+}
+
 // feedHeaderLines renders the first-line header for a feed message:
 // plain-text and HTML forms. Time is omitted (no dangling separator)
 // when the post carries no timestamp.
-func feedHeaderLines(post *feed.Post) (string, string) {
+func (tc *TwitterClient) feedHeaderLines(post *feed.Post) (string, string) {
 	name, handle := feedAuthorLabel(post)
-	profileURL := post.EffectiveAuthor().Permalink
-	// Permalink is the post URL; derive the profile URL from the handle.
 	eff := post.EffectiveAuthor()
-	profileURL = "https://x.com/" + handle
-	if handle == "" {
-		profileURL = "https://x.com/" + eff.AuthorID
-	}
+	profileURL := tc.resolveProfileURL(post)
 	when := ""
 	if !eff.CreatedAt.IsZero() {
 		when = eff.CreatedAt.Format("2006-01-02 15:04")
@@ -472,7 +494,7 @@ func (tc *TwitterClient) convertFeedPostInBatch(ctx context.Context, portal *bri
 		if c == nil || (c.Body == "" && !c.MsgType.IsMedia()) {
 			continue
 		}
-		bodyHeader, htmlHeader := feedHeaderLines(post)
+		bodyHeader, htmlHeader := tc.feedHeaderLines(post)
 		if !threaded && post.ReplyToID != "" {
 			if bodyBlock, htmlBlock, ok := parentQuoteLines(parent, post.ReplyToID); ok {
 				c.Body = bodyBlock + "\n" + c.Body
@@ -497,12 +519,7 @@ func (tc *TwitterClient) convertFeedPostInBatch(ctx context.Context, portal *bri
 	// the hrefs point at the author's profile and the post itself.
 	// Body gets the real URLs (plain-text clients); FormattedBody gets
 	// the short linked labels.
-	var profileURL string
-	if sa := post.EffectiveAuthor().Author; sa != nil && sa.ScreenName != "" {
-		profileURL = "https://x.com/" + sa.ScreenName
-	} else {
-		profileURL = "https://x.com/" + post.EffectiveAuthor().AuthorID
-	}
+	profileURL := tc.resolveProfileURL(post)
 	for _, part := range converted.Parts {
 		c := part.Content
 		if c == nil || (c.Body == "" && !c.MsgType.IsMedia()) {

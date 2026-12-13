@@ -56,7 +56,7 @@ func TestFeedAuthorLabel(t *testing.T) {
 func TestFeedHeaderLines(t *testing.T) {
 	ts := time.Date(2026, 12, 10, 10, 17, 0, 0, time.UTC)
 	p := v2Post("1", "42", "alexk", "Alex Kontorovich", "hi", ts)
-	body, htmlLine := feedHeaderLines(p)
+	body, htmlLine := (&TwitterClient{}).feedHeaderLines(p)
 	if !strings.HasPrefix(body, "Alex Kontorovich @alexk · ") {
 		t.Fatalf("body header = %q", body)
 	}
@@ -69,13 +69,13 @@ func TestFeedHeaderLines(t *testing.T) {
 	}
 	// HTML escaping of a hostile name.
 	p.Author.Name = "<b>Evil</b>"
-	_, htmlLine = feedHeaderLines(p)
+	_, htmlLine = (&TwitterClient{}).feedHeaderLines(p)
 	if strings.Contains(htmlLine, "<b>Evil</b>") {
 		t.Fatalf("name not escaped: %q", htmlLine)
 	}
 	// Zero time: no dangling separator.
 	p.CreatedAt = time.Time{}
-	body, htmlLine = feedHeaderLines(p)
+	body, htmlLine = (&TwitterClient{}).feedHeaderLines(p)
 	if strings.Contains(body, "·") && strings.HasSuffix(body, "· ") {
 		t.Fatalf("dangling separator: %q", body)
 	}
@@ -136,6 +136,32 @@ func TestThreadRootDecisionV2(t *testing.T) {
 		got := threadRootDecision(tc.inModule, tc.convID, tc.postID, tc.replyTo, tc.resolvable)
 		if got != tc.want {
 			t.Errorf("%s: got %v want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestResolveProfileURLNeverNumericID(t *testing.T) {
+	tc := &TwitterClient{}
+	ts := time.Date(2026, 12, 10, 10, 17, 0, 0, time.UTC)
+	// Handle on the record: direct profile URL.
+	p := v2Post("1", "16347964", "someone", "Someone", "hi", ts)
+	if got := tc.resolveProfileURL(p); got != "https://x.com/someone" {
+		t.Fatalf("got %q, want https://x.com/someone", got)
+	}
+	// No handle anywhere: permalink handle part wins; never a bare
+	// numeric-ID path (x.com/<id> is a verified 404).
+	p.Author = nil
+	p.Permalink = "https://x.com/i/status/1"
+	if got := tc.resolveProfileURL(p); got != "https://x.com/i/status/1" {
+		t.Fatalf("got %q, want status fallback", got)
+	}
+	p.Permalink = "https://x.com/realhandle/status/1"
+	if got := tc.resolveProfileURL(p); got != "https://x.com/realhandle" {
+		t.Fatalf("got %q, want permalink handle", got)
+	}
+	for _, u := range []string{tc.resolveProfileURL(p)} {
+		if u == "https://x.com/16347964" {
+			t.Fatal("numeric-ID profile URL must never render")
 		}
 	}
 }
