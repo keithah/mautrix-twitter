@@ -550,7 +550,8 @@ func (tc *TwitterClient) stopFeedPoller() {
 func (tc *TwitterClient) feedPollLoop(ctx context.Context) {
 	// Seed immediately so the room exists and has recent posts, then poll.
 	tc.feedPollOnce(ctx, true)
-	ticker := time.NewTicker(tc.feedPollInterval())
+	interval := tc.feedPollInterval()
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
 		select {
@@ -558,6 +559,12 @@ func (tc *TwitterClient) feedPollLoop(ctx context.Context) {
 			return
 		case <-ticker.C:
 			tc.feedPollOnce(ctx, false)
+			// `feed set poll_interval` takes effect on the next
+			// cycle without a poller restart.
+			if next := tc.feedPollInterval(); next != interval {
+				interval = next
+				ticker.Reset(interval)
+			}
 		}
 	}
 }
@@ -1384,6 +1391,12 @@ func (tc *TwitterClient) deliverFeedPostBatch(ctx context.Context, portal *bridg
 	if fm != nil {
 		cleared := clearRetryLocked(&tc.feedVarsLock, fm, post.ID)
 		advanced := commitWatermark(&tc.feedVarsLock, fm, post.ID)
+		// Record the effective author as seen in this room BEFORE
+		// the persist below, so the saved metadata carries it.
+		effAuthorID := post.EffectiveAuthor().AuthorID
+		if fm2 := feedMetaOf(portal); fm2 != nil && effAuthorID != "" {
+			recordSeenAuthorLocked(fm2, effAuthorID)
+		}
 		// Persist when either state changed: a cleared retry below
 		// the watermark advances nothing, and losing the clear on
 		// restart would resurrect it forever.
@@ -1393,12 +1406,6 @@ func (tc *TwitterClient) deliverFeedPostBatch(ctx context.Context, portal *bridg
 	}
 	if queued != nil {
 		queued[post.ID] = feedMessageID(string(portal.PortalKey.ID), post.ID)
-	}
-	// Track the effective author as seen in this room so the next
-	// member sync lists them with UserInfo (scoped roster fix).
-	effAuthorID := post.EffectiveAuthor().AuthorID
-	if fm2 := feedMetaOf(portal); fm2 != nil && effAuthorID != "" {
-		withFeedVarsLock(&tc.feedVarsLock, func() { recordSeenAuthorLocked(fm2, effAuthorID) })
 	}
 	return true
 }

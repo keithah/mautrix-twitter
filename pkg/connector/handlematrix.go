@@ -112,6 +112,10 @@ func (tc *TwitterClient) HandleMatrixTyping(ctx context.Context, msg *bridgev2.M
 	if !msg.IsTyping || msg.Type != bridgev2.TypingTypeText || msg.Portal.MessageRequest {
 		return nil
 	}
+	// Feed rooms are read-only mirrors: never forward typing to X.
+	if IsFeedPortalID(msg.Portal.PortalKey.ID) {
+		return nil
+	}
 
 	conversationID := ParsePortalID(msg.Portal.ID)
 
@@ -1259,6 +1263,11 @@ func (tc *TwitterClient) HandleMatrixMembership(ctx context.Context, msg *bridge
 }
 
 func (tc *TwitterClient) HandleRoomTag(ctx context.Context, msg *bridgev2.MatrixRoomTag) error {
+	// Feed rooms are read-only mirrors: a pin tag here must never
+	// call X's pin-conversation API with a feed portal ID.
+	if IsFeedPortalID(msg.Portal.PortalKey.ID) {
+		return nil
+	}
 	pinnedTag := tc.connector.Config.PinnedTag
 	if pinnedTag == "" {
 		return nil
@@ -1296,6 +1305,11 @@ func (tc *TwitterClient) HandleMarkedUnread(ctx context.Context, msg *bridgev2.M
 }
 
 func (tc *TwitterClient) HandleMute(ctx context.Context, msg *bridgev2.MatrixMute) error {
+	// Feed rooms are read-only mirrors: never call X mute APIs with
+	// a feed portal ID (Beeper-side mute state is local anyway).
+	if IsFeedPortalID(msg.Portal.PortalKey.ID) {
+		return nil
+	}
 	// X only has indefinite mutes, so timed mutes stay local to Beeper.
 	muted := msg.Content.GetMuteDuration() < 0
 	if tc.consumeMuteEcho(msg.Portal.ID, muted) {

@@ -214,7 +214,9 @@ func (tc *TwitterClient) ensureFeedPortal(ctx context.Context, key networkid.Por
 		// Repair rooms created before feed rooms gained a proper member
 		// list/capabilities: syncing ChatInfo joins the login owner, pushes
 		// updated room features, and sets the room avatar. No-ops once the
-		// room state matches.
+		// room state matches. (The post-warm sync in feedPollOnce is a
+		// second, deliberately separate refresh: it runs after the author
+		// cache warms, this one runs before the fetch.)
 		portal.UpdateInfo(ctx, tc.feedChatInfo(portal), tc.userLogin, nil, time.Time{})
 	}
 	if portal.MXID != "" {
@@ -403,7 +405,6 @@ func parentQuoteLines(parent *feed.Post, parentID string, lookup func(id string)
 	}
 	if parent != nil {
 		name, handle := feedAuthorLabelLookup(parent, lookup)
-		_ = name
 		link := parent.Permalink
 		if link == "" {
 			link = feed.PermalinkFor(handle, parentID)
@@ -456,6 +457,17 @@ func threadRootFor(post *feed.Post) string {
 
 // convertFeedPost converts one post through the shared DM conversion path.
 // Attachment download/re-host happens inside twitterAttachmentToMatrix.
+// conversionDeadlineErr reports the per-post conversion deadline:
+// convertToMatrix degrades failed attachments to notice parts and
+// still returns parts, so without this check a hung upload would be
+// delivered broken and never retried. Pure/testable core.
+func conversionDeadlineErr(ctx context.Context, postID string) error {
+	if ctx.Err() != nil {
+		return fmt.Errorf("feed conversion timed out for post %s: %w", postID, ctx.Err())
+	}
+	return nil
+}
+
 func (tc *TwitterClient) convertFeedPost(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, post *feed.Post) (*bridgev2.ConvertedMessage, error) {
 	return tc.convertFeedPostInBatch(ctx, portal, intent, post, nil)
 }
@@ -474,13 +486,8 @@ func (tc *TwitterClient) convertFeedPostInBatch(ctx context.Context, portal *bri
 	convCtx, convCancel := context.WithTimeout(ctx, 90*time.Second)
 	defer convCancel()
 	converted := tc.convertToMatrix(convCtx, portal, intent, post.ToMessageData())
-	if convCtx.Err() != nil {
-		// Timed out mid-conversion: convertToMatrix degrades a failed
-		// attachment to a notice part and still returns parts, so
-		// without this check a hung upload would be delivered broken
-		// and never retried. Erroring here routes the post into the
-		// retry set (deliverFeedPostBatch records conversion failures).
-		return nil, fmt.Errorf("feed conversion timed out for post %s: %w", post.ID, convCtx.Err())
+	if err := conversionDeadlineErr(convCtx, post.ID); err != nil {
+		return nil, err
 	}
 	if converted == nil || len(converted.Parts) == 0 {
 		return nil, fmt.Errorf("feed conversion produced no parts for post %s", post.ID)
@@ -612,8 +619,7 @@ func (tc *TwitterClient) convertFeedPostInBatch(ctx context.Context, portal *bri
 			if c == nil || (c.Body == "" && !c.MsgType.IsMedia()) {
 				continue
 			}
-			header := "Quoted: " + name
-			c.Body += "\n> " + strings.ReplaceAll(eff.Text, "\n", "\n> ") + "\nQuoted from " + header
+			c.Body += "\n> " + strings.ReplaceAll(eff.Text, "\n", "\n> ") + "\nQuoted from " + name
 			if c.FormattedBody != "" {
 				c.Format = event.FormatHTML
 				c.FormattedBody += "<blockquote>" + escapeFeedHTML(eff.Text) +
@@ -698,20 +704,6 @@ func (tc *TwitterClient) feedEventSender(post *feed.Post) bridgev2.EventSender {
 	// list (bridgev2 syncParticipants -> ghost.UpdateInfo), not through
 	// EventSender, which carries no UserInfo in this bridgev2 version.
 	return tc.MakeEventSender(effective.AuthorID)
-}
-
-// cachedFeedAuthorIDs lists user-cache IDs that are feed authors
-// (have display info). Used to populate feed room members.
-func (tc *TwitterClient) cachedFeedAuthorIDs() []string {
-	tc.userCacheLock.RLock()
-	defer tc.userCacheLock.RUnlock()
-	out := make([]string, 0, len(tc.userCache))
-	for id, u := range tc.userCache {
-		if u != nil && hasXChatUserDisplayInfo(u) {
-			out = append(out, id)
-		}
-	}
-	return out
 }
 
 // cachedUser returns the cached user record for an ID, or nil.
@@ -864,6 +856,13 @@ func (tc *TwitterClient) feedFetchMessages(ctx context.Context, params bridgev2.
 			continue
 		}
 		succeeded[p.ID] = true
+		// Backfill deliveries count as seen in this room too, so the
+		// scoped member roster includes scroll-backfilled authors.
+		if fm2 := feedMetaOf(portal); fm2 != nil {
+			if ea := p.EffectiveAuthor().AuthorID; ea != "" {
+				withFeedVarsLock(&tc.feedVarsLock, func() { recordSeenAuthorLocked(fm2, ea) })
+			}
+		}
 		// Index only posts the forward sender will keep: a root
 		// before the anchor is dropped by bridgev2, and a later
 		// reply threading under it would reference a missing root.
@@ -1009,7 +1008,9 @@ func (tc *TwitterClient) feedChatInfo(portal *bridgev2.Portal) *bridgev2.ChatInf
 	}
 	seen := []string(nil)
 	if fm != nil {
-		seen = fm.SeenAuthors
+		// Snapshot under the lock: the poller mutates SeenAuthors
+		// in place (recordSeenAuthorLocked) while holding it.
+		withFeedVarsLock(&tc.feedVarsLock, func() { seen = append([]string(nil), fm.SeenAuthors...) })
 	}
 	for _, authorID := range seen {
 		u := tc.cachedUser(authorID)

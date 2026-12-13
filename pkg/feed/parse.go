@@ -450,7 +450,10 @@ func AuthorIDsNeedingResolution(posts []*Post) []string {
 		if id == "" {
 			return
 		}
-		if u != nil && u.ScreenName != "" {
+		// Handle-only records also need warming: the cache merge
+		// (cached name beats handle-only) only helps if the cache
+		// actually holds a fuller record for this author.
+		if u != nil && u.ScreenName != "" && u.Name != "" {
 			return
 		}
 		if _, ok := seen[id]; ok {

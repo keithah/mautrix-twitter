@@ -1,4 +1,4 @@
-# X feed rendering v2: header line, reply context, threads
+# X feed rendering v2: reply context, threads (header line removed 2026-12-13)
 
 Date: 2026-12-12 · Status: approved by Keith (mock `sketches/feed-ui/index-v2.html`)
 Branch: `feat/x-home-feed` in `keithah/mautrix-twitter` · Builds on `3da85e2`
@@ -7,7 +7,7 @@ Branch: `feat/x-home-feed` in `keithah/mautrix-twitter` · Builds on `3da85e2`
 
 Make bridged X posts read like posts, not chat fragments:
 
-1. Every message starts with a header line: `Display Name @handle · time` (name/handle link to the profile). No `(Twitter)` suffix anywhere — the X Home room/space branding already says that.
+1. ~~Every message starts with a header line~~ — removed 2026-12-13 (Beeper shows sender + timestamp above each bubble; in-body header duplicated them). No `(Twitter)` suffix in feed message bodies.
 2. Every reply shows the post it replies to:
    - parent present in this room → the reply is threaded under it (click opens Beeper's thread pane with the replies we already delivered);
    - parent absent (other author, filtered, breakout) → the parent post is quoted inline at the top of the reply (author, text, link);
@@ -58,7 +58,7 @@ Per message, on the first text part (quoted-media parts detached/re-appended as 
 - `go vet` + `go test ./pkg/feed/ ./pkg/connector/ ./pkg/twittermeow/`
 - Falsification worktree vs `3da85e2`
 - Steward gate at new head; CodeRabbit round 12 still rate-limited (missing pass recorded) — retry when allowance refills
-- Live smoke (Keith): scroll X Home — header lines, a lone reply with parent quote, a threaded reply opening in thread pane, no `(Twitter)` in feed sender labels
+- Live smoke (Keith): scroll X Home — no in-body header line, a lone reply with parent quote, a threaded reply opening in thread pane, no `(Twitter)` in feed message bodies
 
 ## Non-goals
 
