@@ -368,6 +368,21 @@ func parsePollIntervalValue(value string) (int, bool) {
 // "Forwarded by" line): prefer the parsed author record on the
 // outer post, then @screen_name, then the raw numeric ID. Returns
 // "" for non-reposts so callers can skip the line entirely.
+// reposterCachedName returns the warmed-cache display name for a
+// reposter ID: Name, then @ScreenName, then "". Cache-only (no
+// fetch): the poll warm-up already backfilled authors before
+// conversion, so a miss here means X never answered the lookup.
+func (tc *TwitterClient) reposterCachedName(id string) string {
+	cn, ch := tc.cachedAuthorLabel(id)
+	if cn != "" {
+		return cn
+	}
+	if ch != "" {
+		return "@" + ch
+	}
+	return ""
+}
+
 func reposterDisplayName(post *feed.Post, cachedName string) string {
 	if post == nil || !post.IsRepost {
 		return ""

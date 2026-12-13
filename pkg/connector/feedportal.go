@@ -402,7 +402,10 @@ func (tc *TwitterClient) feedHeaderLines(post *feed.Post) (string, string) {
 	profileURL := tc.resolveProfileURL(post)
 	when := ""
 	if !eff.CreatedAt.IsZero() {
-		when = eff.CreatedAt.Format("2006-01-02 15:04")
+		// Local time, 12-hour clock (Keith's preference), e.g.
+		// "2026-12-13 4:57 PM". The bridge runs in a container;
+		// time.Local follows the TZ env (config sets no override).
+		when = eff.CreatedAt.In(time.Local).Format("2006-01-02 3:04 PM")
 	}
 	body := name
 	if handle != "" && name != "@"+handle {
@@ -507,7 +510,9 @@ func (tc *TwitterClient) convertFeedPostInBatch(ctx context.Context, portal *bri
 	if q := post.QuotedPost(); q != nil {
 		quotedMediaCount = len(q.EffectiveAuthor().Media)
 	}
-	converted := tc.convertToMatrix(ctx, portal, intent, post.ToMessageData())
+	convCtx, convCancel := context.WithTimeout(ctx, 90*time.Second)
+	defer convCancel()
+	converted := tc.convertToMatrix(convCtx, portal, intent, post.ToMessageData())
 	if converted == nil || len(converted.Parts) == 0 {
 		return nil, fmt.Errorf("feed conversion produced no parts for post %s", post.ID)
 	}
@@ -613,7 +618,7 @@ func (tc *TwitterClient) convertFeedPostInBatch(ctx context.Context, portal *bri
 	// as sender, so the reposter is invisible. Name them on the
 	// same first text part, after the (profile) (link) line.
 	if len(converted.Parts) > 0 && post.IsRepost {
-		name := reposterDisplayName(post, tc.getDisplayNameForUser(ctx, post.AuthorID))
+		name := reposterDisplayName(post, tc.reposterCachedName(post.AuthorID))
 		if name != "" {
 			for _, part := range converted.Parts {
 				c := part.Content

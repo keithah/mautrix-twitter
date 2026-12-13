@@ -250,3 +250,33 @@ func TestFeedChatInfoIncludesCachedAuthorMembers(t *testing.T) {
 		t.Fatal("cached author 42 must be listed as a feed room member")
 	}
 }
+
+func TestFeedHeaderUsesLocal12hTime(t *testing.T) {
+	// 2026-12-13 00:57 UTC must render in local time, 12-hour clock.
+	ts := time.Date(2026, 12, 13, 0, 57, 0, 0, time.UTC)
+	p := v2Post("1", "42", "alexk", "Alex Kontorovich", "hi", ts)
+	body, _ := (&TwitterClient{}).feedHeaderLines(p)
+	want := ts.In(time.Local).Format("2006-01-02 3:04 PM")
+	if !strings.Contains(body, "· "+want) {
+		t.Fatalf("header %q does not contain local 12h time %q", body, want)
+	}
+	if strings.Contains(body, "00:57") && ts.In(time.Local).Hour() != 0 {
+		t.Fatalf("header still in UTC 24h: %q", body)
+	}
+}
+
+func TestReposterCachedName(t *testing.T) {
+	tc := &TwitterClient{userCache: map[string]*types.User{
+		"814667": {IDStr: "814667", ScreenName: "ryanlackey", Name: "Ryan Lackey"},
+		"43":     {IDStr: "43", ScreenName: "onlyhandle"},
+	}}
+	if got := tc.reposterCachedName("814667"); got != "Ryan Lackey" {
+		t.Fatalf("got %q, want Ryan Lackey", got)
+	}
+	if got := tc.reposterCachedName("43"); got != "@onlyhandle" {
+		t.Fatalf("got %q, want @onlyhandle", got)
+	}
+	if got := tc.reposterCachedName("999999"); got != "" {
+		t.Fatalf("cache miss must be empty, got %q", got)
+	}
+}
