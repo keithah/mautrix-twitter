@@ -119,23 +119,47 @@ func parseThreadModule(entryID string, content gjson.Result, page *Page) {
 	if len(posts) == 0 {
 		return
 	}
-	// Module root: entryId "home-conversation-<rootID>" when present,
-	// else the first item's conversation id, else first post id.
-	rootID := ""
-	if idx := strings.LastIndex(entryID, "-"); idx >= 0 {
-		rootID = entryID[idx+1:]
-	}
+	// Module root: walked from the items' own reply links — the
+	// post no other item replies to. The entryId suffix
+	// ("home-conversation-<id>") is NOT the root: live payloads show
+	// it carrying the newest post's ID, which threaded replies
+	// under their own child. Fall back to the first item's
+	// conversation id, then the first post id, then the suffix.
+	rootID := moduleRootID(posts)
 	if rootID == "" {
 		rootID = posts[0].ConversationID
 	}
 	if rootID == "" {
 		rootID = posts[0].ID
 	}
+	if rootID == "" {
+		if idx := strings.LastIndex(entryID, "-"); idx >= 0 {
+			rootID = entryID[idx+1:]
+		}
+	}
 	for _, p := range posts {
 		p.ConversationID = rootID
 		p.InThreadModule = true
 		page.Posts = append(page.Posts, p)
 	}
+}
+
+// moduleRootID walks the in_reply_to links inside a thread module
+// and returns the root post: the item that replies to nothing in
+// the module (its ReplyToID is empty or points outside the bundle).
+// Empty when every item replies to another item in the module (a
+// cycle or a truncated bundle whose head is missing).
+func moduleRootID(posts []*Post) string {
+	ids := make(map[string]bool, len(posts))
+	for _, p := range posts {
+		ids[p.ID] = true
+	}
+	for _, p := range posts {
+		if p.ReplyToID == "" || !ids[p.ReplyToID] {
+			return p.ID
+		}
+	}
+	return ""
 }
 
 // parseTweetResult converts a tweet_results.result GraphQL node into a Post.

@@ -134,12 +134,7 @@ func TestOnlyFollowedFilter(t *testing.T) {
 }
 
 func TestParseThreadModule(t *testing.T) {
-	body := []byte(`{"data":{"home":{"home_timeline_urt":{"instructions":[{"type":"TimelineAddEntries","entries":[` +
-		`{"entryId":"home-conversation-500","content":{"entryType":"TimelineTimelineModule","items":[` +
-		`{"item":{"itemContent":{"itemType":"TimelineTweet","tweet_results":{"result":{"__typename":"Tweet","rest_id":"500","legacy":{"id_str":"500","full_text":"root post","created_at":"Wed Dec 10 10:00:00 +0000 2026","user_id_str":"42","conversation_id_str":"500"},"core":{"user_results":{"result":{"rest_id":"42","legacy":{"id_str":"42","name":"Alice","screen_name":"alice"}}}}}}}}},` +
-		`{"item":{"itemContent":{"itemType":"TimelineTweet","tweet_results":{"result":{"__typename":"Tweet","rest_id":"501","legacy":{"id_str":"501","full_text":"thread reply","created_at":"Wed Dec 10 10:01:00 +0000 2026","user_id_str":"42","conversation_id_str":"500","in_reply_to_status_id_str":"500"},"core":{"user_results":{"result":{"rest_id":"42","legacy":{"id_str":"42","name":"Alice","screen_name":"alice"}}}}}}}}}` +
-		`]}}` +
-		`]}]}}}}`)
+	body := []byte(`{"data":{"home":{"home_timeline_urt":{"instructions":[{"type":"TimelineAddEntries","entries":[{"entryId":"home-conversation-500","content":{"entryType":"TimelineTimelineModule","items":[{"item":{"itemContent":{"itemType":"TimelineTweet","tweet_results":{"result":{"__typename":"Tweet","rest_id":"500","legacy":{"id_str":"500","full_text":"root post","created_at":"Wed Dec 10 10:00:00 +0000 2026","user_id_str":"42","conversation_id_str":"500"},"core":{"user_results":{"result":{"rest_id":"42","legacy":{"id_str":"42","name":"Alice","screen_name":"alice"}}}}}}}}},{"item":{"itemContent":{"itemType":"TimelineTweet","tweet_results":{"result":{"__typename":"Tweet","rest_id":"501","legacy":{"id_str":"501","full_text":"thread reply","created_at":"Wed Dec 10 10:01:00 +0000 2026","user_id_str":"42","conversation_id_str":"500","in_reply_to_status_id_str":"500"},"core":{"user_results":{"result":{"rest_id":"42","legacy":{"id_str":"42","name":"Alice","screen_name":"alice"}}}}}}}}}]}}]}]}}}}`)
 	page, err := ParseTimelinePage(body)
 	if err != nil {
 		t.Fatal(err)
@@ -158,5 +153,26 @@ func TestParseThreadModule(t *testing.T) {
 	}
 	if !reply.IsReply || reply.ReplyToID != "500" {
 		t.Fatalf("reply link wrong: isReply=%v replyTo=%q", reply.IsReply, reply.ReplyToID)
+	}
+}
+
+// TestParseThreadModuleWrongSuffixRootsByReplyLink pins the live
+// bug (Keith: "IG threads, X doesn't"): the entryId suffix carried
+// the NEWEST post's ID (2132222337944887791, which replies to the
+// older 2132222336002916386), so replies threaded under their own
+// child. The root must come from the items' reply links.
+func TestParseThreadModuleWrongSuffixRootsByReplyLink(t *testing.T) {
+	body := []byte(`{"data":{"home":{"home_timeline_urt":{"instructions":[{"type":"TimelineAddEntries","entries":[{"entryId":"home-conversation-903","content":{"entryType":"TimelineTimelineModule","items":[{"item":{"itemContent":{"itemType":"TimelineTweet","tweet_results":{"result":{"__typename":"Tweet","rest_id":"900","legacy":{"id_str":"900","full_text":"root post","created_at":"Wed Dec 10 10:00:00 +0000 2026","user_id_str":"42","conversation_id_str":"903"},"core":{"user_results":{"result":{"rest_id":"42","legacy":{"id_str":"42","name":"Alice","screen_name":"alice"}}}}}}}}},{"item":{"itemContent":{"itemType":"TimelineTweet","tweet_results":{"result":{"__typename":"Tweet","rest_id":"901","legacy":{"id_str":"901","full_text":"second","created_at":"Wed Dec 10 10:01:00 +0000 2026","user_id_str":"42","conversation_id_str":"903","in_reply_to_status_id_str":"900"},"core":{"user_results":{"result":{"rest_id":"42","legacy":{"id_str":"42","name":"Alice","screen_name":"alice"}}}}}}}}},{"item":{"itemContent":{"itemType":"TimelineTweet","tweet_results":{"result":{"__typename":"Tweet","rest_id":"903","legacy":{"id_str":"903","full_text":"newest child","created_at":"Wed Dec 10 10:02:00 +0000 2026","user_id_str":"42","conversation_id_str":"903","in_reply_to_status_id_str":"901"},"core":{"user_results":{"result":{"rest_id":"42","legacy":{"id_str":"42","name":"Alice","screen_name":"alice"}}}}}}}}}]}}]}]}}}}`)
+	page, err := ParseTimelinePage(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Posts) != 3 {
+		t.Fatalf("posts = %d, want 3: %+v", len(page.Posts), page.Posts)
+	}
+	for _, p := range page.Posts {
+		if p.ConversationID != "900" {
+			t.Fatalf("post %s ConversationID = %q, want reply-link root 900 (entryId suffix 903/thread conv id must not win)", p.ID, p.ConversationID)
+		}
 	}
 }

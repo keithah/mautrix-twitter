@@ -523,33 +523,20 @@ func (tc *TwitterClient) convertFeedPostInBatch(ctx context.Context, portal *bri
 	// Thread context: posts inside a TimelineTimelineModule (and not the
 	// root itself) thread under the conversation root, so Beeper shows
 	// the continuation in a thread pane instead of a lone fragment.
-	// ThreadRoot uses the same per-portal identity as the root's own
-	// message ID in this room -- but ONLY when that root actually
-	// resolves here (stored in this portal or converted in this batch).
-	// A breakout reply to another author's post has no local root;
-	// setting a dangling scoped root would fabricate a thread parent
-	// that will never exist in this room. Leave it unthreaded (the
-	// normal reply relation above still applies).
+	// ThreadRoot is set unconditionally on the decision: bridgev2's
+	// getRelationMeta fabricates a deterministic MXID for a root that
+	// is not stored yet (and Beeper renders dangling-root threads),
+	// and the root normally lands in the same poll batch anyway.
+	// The previous resolvability gate (stored-or-in-batch) left fresh
+	// module replies flat because the async queue had not stored the
+	// root when the reply converted. The reply relation above still
+	// applies for non-threaded replies.
 	threaded := false
-	if rootID := threadRootFor(post); rootID != "" {
-		resolvable := tc.threadRootResolvable(ctx, portal, rootID, batch)
-		decision := threadRootDecision(post.InThreadModule, post.ConversationID, post.ID, post.ReplyToID, true)
-		// Diagnostic (Keith: "IG threads, X doesn't"): log every
-		// reply's thread gate outcome so one poll cycle shows which
-		// condition fails. Remove once threading is verified live.
-		zerolog.Ctx(ctx).Debug().
-			Str("tweet_id", post.ID).Str("root_id", rootID).
-			Bool("in_module", post.InThreadModule).
-			Bool("resolvable", resolvable).Bool("decision", decision).
-			Bool("in_batch", batch != nil && func() bool { _, ok := batch[rootID]; return ok }()).
-			Msg("Feed thread gate")
-		if resolvable && decision {
-			root := feedThreadRootID(string(portal.PortalKey.ID), rootID, "")
-			converted.ThreadRoot = &root
-			threaded = true
-		}
+	if rootID := threadRootFor(post); rootID != "" && threadRootDecision(post.InThreadModule, post.ConversationID, post.ID, post.ReplyToID, true) {
+		root := feedThreadRootID(string(portal.PortalKey.ID), rootID, "")
+		converted.ThreadRoot = &root
+		threaded = true
 	}
-	_ = threaded
 	// Detach quoted-media parts (the tail convertToMatrix appended)
 	// so the (profile) (link) / Forwarded-by appends land on the
 	// outer post's first text part, not a quoted attachment.
@@ -646,18 +633,6 @@ func (tc *TwitterClient) convertFeedPostInBatch(ctx context.Context, portal *bri
 	if len(quotedParts) > 0 {
 		converted.Parts = append(converted.Parts, quotedParts...)
 	}
-	// Diagnostic 2 (threading investigation): ThreadRoot value at
-	// conversion exit — distinguishes conversion drops from
-	// bridgev2-side drops. Remove with the gate log above.
-	zerolog.Ctx(ctx).Debug().
-		Str("tweet_id", post.ID).
-		Str("thread_root_out", func() string {
-			if converted.ThreadRoot == nil {
-				return ""
-			}
-			return string(*converted.ThreadRoot)
-		}()).
-		Msg("Feed conversion exit")
 	return converted, nil
 }
 
