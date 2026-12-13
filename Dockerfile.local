@@ -28,6 +28,10 @@ RUN apk add --no-cache ca-certificates tzdata sqlite-libs ffmpeg \
 
 COPY --from=builder /build/bin/mautrix-twitter /usr/local/bin/mautrix-twitter
 
+# /data must be writable by the runtime user with a fresh volume
+# (Docker otherwise creates it root-owned and SQLite can't open).
+RUN mkdir -p /data && chown bridge:bridge /data
+
 VOLUME /data
 WORKDIR /data
 USER bridge

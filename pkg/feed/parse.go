@@ -181,6 +181,26 @@ func parseTweetResult(res gjson.Result) *Post {
 		Permalink:      PermalinkFor(screenName, idStr),
 		ConversationID: legacy.Get("conversation_id_str").String(),
 	}
+	// Long-form (note) tweets: legacy full_text is a truncated preview.
+	// The complete text is in note_tweet_results.result.text with its
+	// matching entities in entity_set.
+	noteResult := res.Get("note_tweet.note_tweet_results.result")
+	if noteText := noteResult.Get("text").String(); noteText != "" {
+		post.Text = noteText
+	}
+	noteEnt := noteResult.Get("entity_set")
+	useNoteEnt := noteEnt.Exists() && noteEnt.IsObject()
+	entSrc := legacy.Get("entities")
+	if useNoteEnt {
+		entSrc = noteEnt
+	}
+	if ent := parseEntities(entSrc); ent != nil {
+		post.Entities = ent
+		post.Media = make([]*types.AttachmentInfo, 0, len(ent.Media))
+		for i := range ent.Media {
+			post.Media = append(post.Media, &ent.Media[i])
+		}
+	}
 	if rp := res.Get("core.user_results.result.relationship_perspectives.following"); rp.Exists() && rp.Type == gjson.True {
 		following := true
 		post.AuthorFollowing = &following
@@ -190,13 +210,6 @@ func parseTweetResult(res gjson.Result) *Post {
 	}
 	if ts, err := time.Parse(tweetDateLayout, legacy.Get("created_at").String()); err == nil {
 		post.CreatedAt = ts
-	}
-	if ent := parseEntities(legacy.Get("entities")); ent != nil {
-		post.Entities = ent
-		post.Media = make([]*types.AttachmentInfo, 0, len(ent.Media))
-		for i := range ent.Media {
-			post.Media = append(post.Media, &ent.Media[i])
-		}
 	}
 	if legacy.Get("in_reply_to_status_id_str").String() != "" {
 		post.IsReply = true

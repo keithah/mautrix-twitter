@@ -42,6 +42,47 @@ func IsFeedPortalID(id networkid.PortalID) bool {
 	return s == feedPortalPrefixHome || strings.HasPrefix(s, feedPortalPrefixAuthor)
 }
 
+// feedMessageID returns the network message ID for a post in a feed portal.
+// bridgev2 dedups by (receiver, message ID) only, so the home room and a
+// breakout room would collide on the bare tweet ID and drop whichever copy
+// arrived second. Home keeps the bare tweet ID (already-bridged history);
+// breakouts are scoped by portal ID. Thread roots and reply targets use
+// feedThreadRootID/feedReplyID, which resolve through the same scoping.
+func feedMessageID(portalID string, tweetID string) networkid.MessageID {
+	// Bare ID for the home portal (and unknown/empty, e.g. DM paths that
+	// never call this): already-bridged home history keeps its IDs.
+	if portalID == "" || portalID == feedPortalPrefixHome {
+		return networkid.MessageID(tweetID)
+	}
+	return networkid.MessageID(portalID + "/" + tweetID)
+}
+
+// feedThreadRootID resolves a conversation root tweet ID to the message ID
+// it has in this portal (bare ID for a root post in home, scoped otherwise).
+func feedThreadRootID(portalID, rootID, _ string) networkid.MessageID {
+	return feedMessageID(portalID, rootID)
+}
+
+// feedReplyID resolves a reply target tweet ID to its message ID in this
+// portal. A reply target usually lives in the same portal (the thread
+// bundle was delivered together), so the portal-scoped ID is right. But a
+// breakout reply can target a post that was never delivered to that
+// breakout (e.g. it replies to someone else's post): then only the home
+// copy (bare tweet ID) exists, and pointing at the scoped ID would dangle.
+func (tc *TwitterClient) feedReplyID(ctx context.Context, portal *bridgev2.Portal, replyToID string) networkid.MessageID {
+	local := feedMessageID(string(portal.PortalKey.ID), replyToID)
+	if string(portal.PortalKey.ID) == feedPortalPrefixHome {
+		return local
+	}
+	// Receiver is shared across feed portals of this login, so a DB hit
+	// for the scoped ID means the target really is in this portal.
+	if msg, err := tc.connector.br.DB.Message.GetFirstPartByID(ctx, portal.Receiver, local); err == nil && msg != nil {
+		return local
+	}
+	return networkid.MessageID(replyToID)
+}
+
+
 func (tc *TwitterClient) feedHomePortalKey() networkid.PortalKey {
 	return networkid.PortalKey{
 		ID:       networkid.PortalID(feedPortalPrefixHome),
@@ -163,13 +204,21 @@ func (tc *TwitterClient) convertFeedPost(ctx context.Context, portal *bridgev2.P
 	if converted == nil || len(converted.Parts) == 0 {
 		return nil, fmt.Errorf("feed conversion produced no parts for post %s", post.ID)
 	}
+	// Reply target: convertToMatrix wired ReplyData through MakeMessageID
+	// (bare tweet ID, home identity). In a breakout the same post lives
+	// under its portal-scoped ID, so re-point the reply there; when the
+	// target only exists in home, feedReplyID falls back to the bare ID.
+	if converted.ReplyTo != nil && converted.ReplyTo.MessageID == networkid.MessageID(post.ReplyToID) && post.ReplyToID != "" {
+		resolved := tc.feedReplyID(ctx, portal, post.ReplyToID)
+		converted.ReplyTo.MessageID = resolved
+	}
 	// Thread context: posts inside a TimelineTimelineModule (and not the
 	// root itself) thread under the conversation root, so Beeper shows
 	// the continuation in a thread pane instead of a lone fragment.
-	// convertToMatrix already set ReplyTo from ReplyData when the post
-	// is a reply; ThreadRoot additionally groups the whole bundle.
+	// ThreadRoot uses the same per-portal identity as the root's own
+	// message ID in this room.
 	if post.InThreadModule && post.ConversationID != "" && post.ConversationID != post.ID {
-		root := networkid.MessageID(post.ConversationID)
+		root := feedThreadRootID(string(portal.PortalKey.ID), post.ConversationID, "")
 		converted.ThreadRoot = &root
 	}
 	// Append "(profile) (link)" as the last line on the first part that
@@ -272,33 +321,30 @@ func (tc *TwitterClient) feedFetchMessages(ctx context.Context, params bridgev2.
 	}
 
 	msgs := make([]*bridgev2.BackfillMessage, 0, len(posts))
+	succeeded := make(map[string]bool, len(posts))
 	for _, p := range posts {
 		converted, err := tc.convertFeedPost(ctx, portal, tc.feedIntent(), p)
 		if err != nil {
 			log.Warn().Err(err).Str("tweet_id", p.ID).Msg("Failed to convert feed post")
 			continue
 		}
+		succeeded[p.ID] = true
 		msgs = append(msgs, &bridgev2.BackfillMessage{
 			ConvertedMessage: converted,
 			Sender:           tc.feedEventSender(p),
-			ID:               networkid.MessageID(p.ID),
+			ID:               feedMessageID(string(portal.PortalKey.ID), p.ID),
 			Timestamp:        p.CreatedAt,
 		})
 	}
 
-	// Persist poll state (newest delivered id + bottom cursor).
+	// Persist poll state. The watermark advances only to the newest post
+	// that converted successfully (a failed newest post must stay
+	// retryable by the next poll), and never moves backward (a backward
+	// scroll-up page holds only older posts).
 	changed := false
-	if len(posts) > 0 {
-		var latest *feed.Post
-		for _, p := range posts {
-			if latest == nil || p.CreatedAt.After(latest.CreatedAt) {
-				latest = p
-			}
-		}
-		if latest != nil && latest.ID != fm.LastTweetID {
-			fm.LastTweetID = latest.ID
-			changed = true
-		}
+	if wm := newestSuccessfulID(posts, succeeded, fm.LastTweetID); wm != fm.LastTweetID {
+		fm.LastTweetID = wm
+		changed = true
 	}
 	if page.BottomCursor != "" && page.BottomCursor != fm.LastBottomCursor {
 		fm.LastBottomCursor = page.BottomCursor

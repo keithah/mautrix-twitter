@@ -21,7 +21,6 @@ import (
 	"go.mau.fi/util/ptr"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/commands"
-	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/bridgev2/simplevent"
 
 	"go.mau.fi/mautrix-twitter/pkg/feed"
@@ -29,11 +28,95 @@ import (
 
 const defaultFeedPollInterval = 120 * time.Second
 
+// maxPollCatchupPages bounds one poll's catch-up fetches. The home
+// timeline rarely gaps by more than a page between 120s polls; the cap
+// stops a pathological gap (long outage) from turning one poll into a
+// burst. Leftover gap is recovered by the next polls / scroll backfill.
+const maxPollCatchupPages = 3
+
+type pollPageFetcher func(cursor string) (*feed.Page, error)
+
+// collectPollPages fetches the newest timeline page, then follows the
+// bottom cursor while the fetched page's oldest post is still newer
+// than watermark (previous poll's LastTweetID): posts older than the
+// watermark were already delivered, so reaching them means caught up.
+// Returns posts oldest-first? No: pages are newest-first wire order;
+// callers deliver in slice order (parser output is oldest-first per
+// page, pages concatenated newest page first — deliverFeedPost's
+// watermark guard makes order safe regardless), plus the last bottom
+// cursor seen. A fetch error returns what was collected so far.
+func collectPollPages(fetch pollPageFetcher, watermark string, maxPages int) ([]*feed.Post, string, error) {
+	if maxPages <= 0 {
+		maxPages = 1
+	}
+	var posts []*feed.Post
+	bottom := ""
+	cursor := ""
+	for i := 0; i < maxPages; i++ {
+		page, err := fetch(cursor)
+		if err != nil {
+			return posts, bottom, err
+		}
+		if page == nil || len(page.Posts) == 0 {
+			return posts, bottom, nil
+		}
+		posts = append(posts, page.Posts...)
+		if page.BottomCursor != "" {
+			bottom = page.BottomCursor
+		}
+		// Caught up if this page already reaches the watermark, has no
+		// cursor to continue with, or didn't advance the cursor.
+		if watermark != "" {
+			reached := false
+			for _, p := range page.Posts {
+				if compareTweetIDs(p.ID, watermark) <= 0 {
+					reached = true
+					break
+				}
+			}
+			if reached {
+				return posts, bottom, nil
+			}
+		}
+		if page.BottomCursor == "" || page.BottomCursor == cursor {
+			return posts, bottom, nil
+		}
+		cursor = page.BottomCursor
+	}
+	return posts, bottom, nil
+}
+
+// newestSuccessfulID returns the newest post ID that converted
+// successfully, never regressing below current (a backward scroll page
+// or a failed newest post must not move the watermark). Posts are
+// newest-first or oldest-first depending on caller; compares by ID.
+func newestSuccessfulID(posts []*feed.Post, succeeded map[string]bool, current string) string {
+	best := current
+	for _, p := range posts {
+		if p == nil || !succeeded[p.ID] {
+			continue
+		}
+		if best == "" || compareTweetIDs(p.ID, best) > 0 {
+			best = p.ID
+		}
+	}
+	return best
+}
+
 func (tc *TwitterConnector) feedEnabled() bool {
 	return tc.Config.Feed.Enabled
 }
 
 func (tc *TwitterClient) feedPollInterval() time.Duration {
+	// Saved per-login override (`feed set poll_interval`) wins over the
+	// connector config; zero means "use connector default, then 120s".
+	if tc != nil && tc.userLogin != nil {
+		if home, err := tc.connector.br.GetExistingPortalByKey(context.Background(), tc.feedHomePortalKey()); err == nil && home != nil {
+			if v := tc.feedVariables(home); v != nil && v.PollIntervalSecs > 0 {
+				return time.Duration(v.PollIntervalSecs) * time.Second
+			}
+		}
+	}
 	secs := tc.connector.Config.Feed.PollIntervalSecs
 	if secs <= 0 {
 		return defaultFeedPollInterval
@@ -98,12 +181,28 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 	// Queue a chat resync so the room is created/named on first sight.
 	tc.queueFeedChatInfo(ctx, home)
 
-	page, err := tc.fetchTimelinePage(ctx, 50, "")
-	if err != nil {
-		log.Warn().Err(err).Msg("Feed poll fetch failed; feed paused this cycle")
-		tc.noteFeedError(ctx, home, err)
+	// Fetch with catch-up: if more than one page of posts arrived since
+	// the last poll, follow the bottom cursor until the previous
+	// watermark is reached, so no posts are skipped by a short page.
+	// On a fetch failure mid-catch-up, deliver what we have and keep the
+	// bottom cursor so the next poll resumes instead of losing the gap.
+	prevWatermark := ""
+	if fm := feedMetaOf(home); fm != nil {
+		prevWatermark = fm.LastTweetID
+	}
+	posts, bottomCursor, fetchErr := collectPollPages(func(cursor string) (*feed.Page, error) {
+		return tc.fetchTimelinePage(ctx, 50, cursor)
+	}, prevWatermark, maxPollCatchupPages)
+	if fetchErr != nil && len(posts) == 0 {
+		log.Warn().Err(fetchErr).Msg("Feed poll fetch failed; feed paused this cycle")
+		tc.noteFeedError(ctx, home, fetchErr)
 		return
 	}
+	if fetchErr != nil {
+		log.Warn().Err(fetchErr).Msg("Feed poll catch-up fetch failed mid-way; delivering collected posts, will resume next poll")
+		tc.noteFeedError(ctx, home, fetchErr)
+	}
+	page := &feed.Page{Posts: posts, BottomCursor: bottomCursor}
 	tc.cacheFeedAuthors(page.Posts)
 
 	// Load breakout portals for this receiver.
@@ -212,7 +311,7 @@ func (tc *TwitterClient) deliverFeedPost(ctx context.Context, portal *bridgev2.P
 			Timestamp: post.CreatedAt,
 		},
 		Data: converted,
-		ID:   networkid.MessageID(post.ID),
+		ID:   feedMessageID(string(portal.PortalKey.ID), post.ID),
 	})
 	if fm != nil && compareTweetIDs(post.ID, fm.LastTweetID) > 0 {
 		fm.LastTweetID = post.ID
