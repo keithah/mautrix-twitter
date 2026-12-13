@@ -218,12 +218,15 @@ func initCaps() {
 
 	dmCaps.BlockUser = true
 
-	// Feed rooms: fully supported reading, but no message-request flow,
-	// no edits/deletes/disappearing timers, and no member management —
+	// Feed rooms: fully supported reading, no message-request flow,
+	// no edits/deletes/disappearing timers, no member management —
 	// the bridge (bot + ghosts) owns membership. Threads are supported
 	// so TimelineTimelineModule bundles group under their X root.
+	// Write-back v1: text posts + in-thread replies + ❤️ likes sync to
+	// X (other emojis are rejected in the handler with a notice, since
+	// bridgev2 has no per-emoji capability).
 	feedCaps = ptr.Clone(groupCaps)
-	feedCaps.Reaction = event.CapLevelRejected
+	feedCaps.Reaction = event.CapLevelFullySupported
 	feedCaps.ID += "+feed"
 	feedCaps.Thread = event.CapLevelFullySupported
 	feedCaps.MessageRequest = nil

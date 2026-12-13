@@ -130,10 +130,10 @@ func (tc *TwitterConnector) GenerateTransactionID(userID id.UserID, roomID id.Ro
 }
 
 func (tc *TwitterClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.MatrixMessage) (message *bridgev2.MatrixMessageResponse, err error) {
-	// Feed rooms are read-only mirrors (v1): reject sends with a clear
-	// notice instead of treating the room as a DM conversation.
 	if IsFeedPortalID(msg.Portal.PortalKey.ID) {
-		return nil, bridgev2.WrapErrorInStatus(errors.New("feed rooms are read-only")).WithMessage("This feed room is read-only — posts cannot be sent to X from here.").WithIsCertain(true).WithSendNotice(true).WithErrorAsMessage()
+		// Feed write-back v1: text posts + in-thread replies sync to
+		// X as tweets. Media compose is a later step.
+		return tc.handleFeedMatrixMessage(ctx, msg)
 	}
 	tc.resyncDMBlock(ctx, msg.Portal)
 	conversationID := ParsePortalID(msg.Portal.ID)
@@ -731,9 +731,10 @@ func findAttachmentsFromMatrixContent(rawContent json.RawMessage) []*payload.Mes
 }
 
 func (tc *TwitterClient) HandleMatrixReactionRemove(ctx context.Context, msg *bridgev2.MatrixReactionRemove) error {
-	// Feed rooms are read-only mirrors: reactions there must not reach X.
 	if msg.Portal != nil && IsFeedPortalID(msg.Portal.PortalKey.ID) {
-		return bridgev2.WrapErrorInStatus(errors.New("feed rooms are read-only")).WithMessage("This feed room is read-only — reactions cannot be sent to X from here.").WithIsCertain(true).WithSendNotice(true).WithErrorAsMessage()
+		// Feed write-back v1: ❤️ removal unlikes on X; other emojis
+		// are rejected (X has exactly one reaction kind).
+		return tc.handleFeedMatrixReactionRemove(ctx, msg)
 	}
 	var senderID string
 	if msg.TargetReaction != nil {
@@ -768,9 +769,9 @@ func (tc *TwitterClient) PreHandleMatrixReaction(ctx context.Context, msg *bridg
 }
 
 func (tc *TwitterClient) HandleMatrixReaction(ctx context.Context, msg *bridgev2.MatrixReaction) (reaction *database.Reaction, err error) {
-	// Feed rooms are read-only mirrors: reactions there must not reach X.
 	if msg.Portal != nil && IsFeedPortalID(msg.Portal.PortalKey.ID) {
-		return nil, bridgev2.WrapErrorInStatus(errors.New("feed rooms are read-only")).WithMessage("This feed room is read-only — reactions cannot be sent to X from here.").WithIsCertain(true).WithSendNotice(true).WithErrorAsMessage()
+		// Feed write-back v1: ❤️ likes on X; other emojis rejected.
+		return tc.handleFeedMatrixReaction(ctx, msg)
 	}
 	conversationID := ParsePortalID(msg.Portal.ID)
 	targetMessageID := ParseMessageID(msg.TargetMessage.ID)

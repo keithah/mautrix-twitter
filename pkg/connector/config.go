@@ -43,6 +43,12 @@ type FeedConfig struct {
 	HomeLatestTimelineQueryID string `yaml:"home_latest_timeline_query_id"`
 	// PollIntervalSecs is the default poll cadence (0 = 120s).
 	PollIntervalSecs int `yaml:"poll_interval_secs"`
+	// Write-back operation ids (CreateTweet/Favorite/Unfavorite),
+	// verified live 2026-12-13. Empty falls back to the built-in
+	// defaults in pkg/twittermeow.
+	CreateTweetQueryID     string `yaml:"create_tweet_query_id"`
+	FavoriteTweetQueryID   string `yaml:"favorite_tweet_query_id"`
+	UnfavoriteTweetQueryID string `yaml:"unfavorite_tweet_query_id"`
 }
 
 // DefaultHomeLatestTimelineQueryID is the built-in fallback operation id.
