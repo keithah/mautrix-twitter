@@ -148,7 +148,6 @@ func resolveReplyID(portalID, replyToID string, batch map[string]networkid.Messa
 	return networkid.MessageID(replyToID)
 }
 
-
 // bareTweetID strips a feed portal scope prefix from a stored message
 // ID, returning the underlying tweet ID (identity for bare home IDs).
 func bareTweetID(id string) string {
@@ -439,6 +438,10 @@ func (tc *TwitterClient) feedFetchMessages(ctx context.Context, params bridgev2.
 		converted, err := tc.convertFeedPostInBatch(ctx, portal, tc.feedIntent(), p, batchIDs)
 		if err != nil {
 			log.Warn().Err(err).Str("tweet_id", p.ID).Msg("Failed to convert feed post")
+			// Record retry work BEFORE the completion callback can
+			// commit any watermark: a skipped post must stay
+			// retryable, never silently jumped over.
+			tc.recordFeedConversionFailure(ctx, portal, p.ID, cursor)
 			continue
 		}
 		succeeded[p.ID] = true
@@ -458,7 +461,10 @@ func (tc *TwitterClient) feedFetchMessages(ctx context.Context, params bridgev2.
 	// and the live poll would then skip them permanently. The callback
 	// also fires on the empty/post-cutoff paths in bridgev2, which is
 	// fine: those mean "nothing (more) to deliver from this page".
-	newestOK := newestSuccessfulID(posts, succeeded, watermarkOf(&tc.feedVarsLock, fm))
+	// Successful-prefix only: a conversion failure mid-page stops
+	// the watermark at the last contiguous success, so the failed
+	// post (recorded for retry above) is never jumped over.
+	newestOK := successfulPrefixID(posts, succeeded, watermarkOf(&tc.feedVarsLock, fm))
 	// A forward page that does not reach the previous watermark must
 	// not move it: committing its newest ID (300 over watermark 100,
 	// page 251-300) would skip 101-250 forever. Only commit when the
@@ -494,8 +500,8 @@ func (tc *TwitterClient) feedFetchMessages(ctx context.Context, params bridgev2.
 			fm.LastBottomCursor = bottomCursor
 			changed = true
 		}
-		if fm.LastError != "" {
-			fm.LastError = ""
+		if lastErrorOf(&tc.feedVarsLock, fm) != "" {
+			setLastError(&tc.feedVarsLock, fm, "")
 			changed = true
 		}
 		if changed {
@@ -527,7 +533,7 @@ func (tc *TwitterClient) noteFeedError(ctx context.Context, portal *bridgev2.Por
 	if fm == nil {
 		return
 	}
-	fm.LastError = err.Error()
+	setLastError(&tc.feedVarsLock, fm, err.Error())
 	if saveErr := portal.Save(ctx); saveErr != nil {
 		zerolog.Ctx(ctx).Warn().Err(saveErr).Msg("Failed to save feed error state")
 	}
@@ -561,11 +567,11 @@ func (tc *TwitterClient) feedChatInfo(portal *bridgev2.Portal) *bridgev2.ChatInf
 		})
 	}
 	return &bridgev2.ChatInfo{
-		Name:       &name,
-		Avatar:     xIcon,
-		Topic:      &topic,
-		Type:       &roomType,
-		CanBackfill: true,
+		Name:           &name,
+		Avatar:         xIcon,
+		Topic:          &topic,
+		Type:           &roomType,
+		CanBackfill:    true,
 		MessageRequest: ptr.Ptr(false),
 		Members: &bridgev2.ChatMemberList{
 			IsFull:           false,

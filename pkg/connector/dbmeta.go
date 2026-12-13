@@ -82,12 +82,12 @@ type FeedPortalMetadata struct {
 
 	// Poll state: newest tweet id delivered, and the last bottom cursor
 	// used for scroll backfill continuity.
-	LastTweetID   string `json:"last_tweet_id,omitempty"`
+	LastTweetID      string `json:"last_tweet_id,omitempty"`
 	LastBottomCursor string `json:"last_bottom_cursor,omitempty"`
 	// Pending catch-up: an interrupted multi-page poll gap. While set,
 	// polls resume from PendingCursor toward PendingStopBefore instead
 	// of starting at the head. Cleared when the gap is covered.
-	PendingCursor string `json:"pending_cursor,omitempty"`
+	PendingCursor     string `json:"pending_cursor,omitempty"`
 	PendingStopBefore string `json:"pending_stop_before,omitempty"`
 	// BreakoutCheckpoint records a missed breakout range (lookup
 	// failure / roomless) to replay on a later healthy poll: the
@@ -101,6 +101,11 @@ type FeedPortalMetadata struct {
 	// synchronous queue failure) and must be retried independent of
 	// scan completion. Cleared only after acceptance. Sorted.
 	RetryIDs []string `json:"retry_ids,omitempty"`
+
+	// RetryOrigins maps each retry ID to the timeline cursor that
+	// fetched the page containing it, so retries can resume from a
+	// page that can actually contain them (never at/below them).
+	RetryOrigins map[string]string `json:"retry_origins,omitempty"`
 	// LastError records the most recent poll/fetch failure for `feed status`.
 	LastError string `json:"last_error,omitempty"`
 }
@@ -214,7 +219,6 @@ func (m *UserLoginMetadata) GeneratePushKeys() {
 	}
 }
 
-
 // BreakoutCheckpoint is a missed breakout delivery range awaiting replay.
 type BreakoutCheckpoint struct {
 	// FromID/ToID bound the missed posts (inclusive). Cursor resumes
@@ -228,16 +232,23 @@ type BreakoutCheckpoint struct {
 	// Covered is set once a replay scan reached the lower boundary
 	// (FromID or below), proving the whole range was fetched.
 	Covered bool `json:"covered,omitempty"`
+
+	// Unsettled lists in-range posts that a replay scan fetched but
+	// no ready breakout accepted yet. DeliveredTo only advances over
+	// the settled prefix (lowest unsettled ID bounds it).
+	Unsettled []string `json:"unsettled,omitempty"`
 }
 
 // needsReplay is true while the missed range has not been fully
-// covered by a replay scan AND delivered. DeliveredTo reaching ToID
-// alone is not enough: a partial scan (error/cap) can deliver the
-// top of the range while the bottom was never fetched. Coverage is
+// covered by a replay scan AND settled. DeliveredTo alone is not
+// enough: a partial scan (error/cap) can deliver the top of the
+// range while the bottom was never fetched, and an accepted post
+// above an unsettled one must not look complete. Coverage is
 // recorded separately (Covered) once a scan reaches the lower
-// boundary; the checkpoint clears only when both hold.
+// boundary, and Unsettled tracks fetched-but-unaccepted posts; the
+// checkpoint clears only when both hold (see settle).
 func (cp *BreakoutCheckpoint) needsReplay() bool {
-	return cp != nil && cp.ToID != "" && (!cp.Covered || compareTweetIDs(cp.ToID, cp.DeliveredTo) > 0)
+	return cp != nil && cp.ToID != "" && (!cp.Covered || len(cp.Unsettled) > 0 || compareTweetIDs(cp.ToID, cp.DeliveredTo) > 0)
 }
 
 // coversRange reports whether a scan whose oldest fetched post is
@@ -272,6 +283,12 @@ func clearRetry(fm *FeedPortalMetadata, id string) {
 		}
 	}
 	fm.RetryIDs = out
+	if fm.RetryOrigins != nil {
+		delete(fm.RetryOrigins, id)
+		if len(fm.RetryOrigins) == 0 {
+			fm.RetryOrigins = nil
+		}
+	}
 }
 
 func (fm *FeedPortalMetadata) retryPending() bool {
@@ -282,4 +299,208 @@ func (cp *BreakoutCheckpoint) markDelivered(id string) {
 	if cp != nil && compareTweetIDs(id, cp.DeliveredTo) > 0 {
 		cp.DeliveredTo = id
 	}
+}
+
+// contains reports whether id falls inside the checkpoint range.
+func (cp *BreakoutCheckpoint) contains(id string) bool {
+	return cp != nil && cp.FromID != "" && compareTweetIDs(id, cp.FromID) >= 0 && compareTweetIDs(id, cp.ToID) <= 0
+}
+
+// addUnsettled records fetched in-range posts as not yet settled.
+func (cp *BreakoutCheckpoint) addUnsettled(ids ...string) {
+	if cp == nil {
+		return
+	}
+	seen := make(map[string]bool, len(cp.Unsettled))
+	for _, id := range cp.Unsettled {
+		seen[id] = true
+	}
+	for _, id := range ids {
+		if id == "" || seen[id] || !cp.contains(id) {
+			continue
+		}
+		cp.Unsettled = append(cp.Unsettled, id)
+		seen[id] = true
+	}
+	sort.Strings(cp.Unsettled)
+}
+
+// settle marks one in-range post settled and advances DeliveredTo
+// only across the settled prefix (bounded by the lowest unsettled).
+func (cp *BreakoutCheckpoint) settle(id string) {
+	if cp == nil || id == "" || !cp.contains(id) {
+		return
+	}
+	out := cp.Unsettled[:0]
+	for _, existing := range cp.Unsettled {
+		if existing != id {
+			out = append(out, existing)
+		}
+	}
+	cp.Unsettled = out
+	prefix := ""
+	// DeliveredTo is the highest ID such that every in-range post up
+	// to it has settled. Posts are settled when absent from
+	// Unsettled; the next unsettled ID bounds the prefix.
+	if len(cp.Unsettled) == 0 {
+		if cp.Covered {
+			prefix = cp.ToID
+		} else {
+			// Not covered yet: only claim progress up to this post if
+			// it is below every unsettled (none) -- conservative:
+			// keep DeliveredTo at the settled post itself.
+			prefix = id
+		}
+	} else {
+		// Prefix runs up to just below the lowest unsettled ID; the
+		// best provable settled boundary is the highest settled ID
+		// below it. Track via max settled below the bound.
+		bound := cp.Unsettled[0]
+		prefix = cp.DeliveredTo
+		if id != "" && compareTweetIDs(id, bound) < 0 && compareTweetIDs(id, prefix) > 0 {
+			prefix = id
+		}
+	}
+	if compareTweetIDs(prefix, cp.DeliveredTo) > 0 {
+		cp.DeliveredTo = prefix
+	}
+}
+
+// extend grows the checkpoint range to [oldest, newest] from a new
+// missed segment fetched at originCursor. Extending newer-ward
+// rebases the origin (the old cursor points below the new posts)
+// and invalidates coverage/delivery recorded for the old bounds.
+func (cp *BreakoutCheckpoint) extend(oldest, newest, originCursor string, unsettled []string) {
+	if cp == nil {
+		return
+	}
+	if oldest != "" && (cp.FromID == "" || compareTweetIDs(oldest, cp.FromID) < 0) {
+		cp.FromID = oldest
+		cp.Covered = false
+	}
+	if newest != "" && compareTweetIDs(newest, cp.ToID) > 0 {
+		// Range grew newer-ward: the saved origin/cursor may point
+		// below the new posts, so replay must restart from this
+		// segment's origin, and old coverage/delivery no longer
+		// proves the enlarged bounds.
+		if originCursor != "" {
+			cp.Cursor = originCursor
+		}
+		cp.Covered = false
+		cp.DeliveredTo = ""
+		cp.Unsettled = nil
+		cp.ToID = newest
+	}
+	if cp.ToID == "" {
+		cp.ToID = newest
+	}
+	cp.addUnsettled(unsettled...)
+}
+
+// recordRetryOrigin adds a rejected post ID with the cursor of the
+// page that contained it (deduped, sorted).
+func recordRetryOrigin(fm *FeedPortalMetadata, id, origin string) {
+	if fm == nil || id == "" {
+		return
+	}
+	found := false
+	for _, existing := range fm.RetryIDs {
+		if existing == id {
+			found = true
+			break
+		}
+	}
+	if !found {
+		fm.RetryIDs = append(fm.RetryIDs, id)
+		sort.Strings(fm.RetryIDs)
+	}
+	if fm.RetryOrigins == nil {
+		fm.RetryOrigins = make(map[string]string)
+	}
+	if origin != "" {
+		if _, ok := fm.RetryOrigins[id]; !ok {
+			fm.RetryOrigins[id] = origin
+		}
+	}
+}
+
+// retryOriginOf returns the fetch cursor recorded for a retry ID.
+func retryOriginOf(fm *FeedPortalMetadata, id string) string {
+	if fm == nil || fm.RetryOrigins == nil {
+		return ""
+	}
+	return fm.RetryOrigins[id]
+}
+
+// retryGroupsByOrigin groups retry IDs by their recorded origin cursor.
+func retryGroupsByOrigin(fm *FeedPortalMetadata) map[string][]string {
+	out := make(map[string][]string)
+	if fm == nil {
+		return out
+	}
+	for _, id := range fm.RetryIDs {
+		origin := ""
+		if fm.RetryOrigins != nil {
+			origin = fm.RetryOrigins[id]
+		}
+		out[origin] = append(out[origin], id)
+	}
+	return out
+}
+
+// postIDInRetry reports whether id is recorded retry work.
+func postIDInRetry(fm *FeedPortalMetadata, id string) bool {
+	if fm == nil {
+		return false
+	}
+	for _, existing := range fm.RetryIDs {
+		if existing == id {
+			return true
+		}
+	}
+	return false
+}
+
+// lastErrorOf reads LastError under the shared lock.
+func lastErrorOf(locker interface {
+	Lock()
+	Unlock()
+}, fm *FeedPortalMetadata) string {
+	if fm == nil {
+		return ""
+	}
+	locker.Lock()
+	defer locker.Unlock()
+	return fm.LastError
+}
+
+// setLastError writes LastError under the shared lock.
+func setLastError(locker interface {
+	Lock()
+	Unlock()
+}, fm *FeedPortalMetadata, msg string) {
+	if fm == nil {
+		return
+	}
+	locker.Lock()
+	defer locker.Unlock()
+	fm.LastError = msg
+}
+
+// clearLastError clears LastError under the shared lock; reports
+// whether it changed.
+func clearLastError(locker interface {
+	Lock()
+	Unlock()
+}, fm *FeedPortalMetadata) bool {
+	if fm == nil {
+		return false
+	}
+	locker.Lock()
+	defer locker.Unlock()
+	if fm.LastError == "" {
+		return false
+	}
+	fm.LastError = ""
+	return true
 }

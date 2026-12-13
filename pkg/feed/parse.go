@@ -193,7 +193,9 @@ func parseTweetResult(res gjson.Result) *Post {
 	// The complete text is in note_tweet_results.result.text with its
 	// matching entities in entity_set.
 	noteResult := res.Get("note_tweet.note_tweet_results.result")
-	if noteText := noteResult.Get("text").String(); noteText != "" {
+	noteText := noteResult.Get("text").String()
+	usingNoteText := noteText != ""
+	if usingNoteText {
 		post.Text = noteText
 	}
 	noteEnt := noteResult.Get("entity_set")
@@ -231,10 +233,15 @@ func parseTweetResult(res gjson.Result) *Post {
 	if ext := parseEntities(legacy.Get("extended_entities")); ext != nil && len(ext.Media) > 0 {
 		post.Media = make([]*types.AttachmentInfo, 0, len(ext.Media))
 		for i := range ext.Media {
-			if useNoteEnt {
+			if usingNoteText {
 				ext.Media[i].Indices = nil
 			}
 			post.Media = append(post.Media, &ext.Media[i])
+		}
+	}
+	if usingNoteText {
+		for _, media := range post.Media {
+			media.Indices = nil
 		}
 	}
 	if rp := res.Get("core.user_results.result.relationship_perspectives.following"); rp.Exists() && rp.Type == gjson.True {
