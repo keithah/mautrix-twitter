@@ -163,32 +163,36 @@ func (tc *TwitterClient) convertFeedPost(ctx context.Context, portal *bridgev2.P
 	if converted == nil || len(converted.Parts) == 0 {
 		return nil, fmt.Errorf("feed conversion produced no parts for post %s", post.ID)
 	}
-	// Append the permalink as a real link on the first part that carries
-	// text (caption parts included), so the original is one click away
-	// even when media occupies the caption slot. Update Body and
-	// FormattedBody together — appending only to Body after HTML was
-	// rendered left forwarded/media posts with a bare, unlinked URL.
+	// Append "(profile) (link)" as the last line on the first part that
+	// carries text (caption parts included): visible text stays short,
+	// the hrefs point at the author's profile and the post itself.
+	// Body gets the real URLs (plain-text clients); FormattedBody gets
+	// the short linked labels.
+	var profileURL string
+	if sa := post.EffectiveAuthor().Author; sa != nil && sa.ScreenName != "" {
+		profileURL = "https://x.com/" + sa.ScreenName
+	} else {
+		profileURL = "https://x.com/" + post.EffectiveAuthor().AuthorID
+	}
 	for _, part := range converted.Parts {
 		c := part.Content
 		if c == nil || (c.Body == "" && !c.MsgType.IsMedia()) {
 			continue
 		}
-		c.Body += "\n" + post.Permalink
-		link := "<a href=\"" + post.Permalink + "\">" + post.Permalink + "</a>"
+		c.Body += "\n" + profileURL + " " + post.Permalink
+		htmlLine := "<a href=\"" + profileURL + "\">(profile)</a> <a href=\"" + post.Permalink + "\">(link)</a>"
 		switch {
 		case c.FormattedBody != "":
 			// Rich HTML already rendered (mentions/links/forward notice):
-			// append the linked permalink, don't re-render.
-			c.FormattedBody += "<br>" + link
+			// append the linked line, don't re-render.
+			c.FormattedBody += "<br>" + htmlLine
 			c.Format = event.FormatHTML
-		case c.MsgType.IsMedia():
-			// Media caption lives in Body; EnsureHasHTML would move it
-			// to FileName and blank Body. Render manually instead.
-			c.Format = event.FormatHTML
-			c.FormattedBody = strings.Replace(event.TextToHTML(c.Body), post.Permalink, link, 1)
 		default:
+			// Media caption or plain text with no rendered HTML yet:
+			// render Body (minus the URL line) then append the linked
+			// line. Never EnsureHasHTML on media (moves Body→FileName).
 			c.Format = event.FormatHTML
-			c.FormattedBody = strings.Replace(event.TextToHTML(c.Body), post.Permalink, link, 1)
+			c.FormattedBody = event.TextToHTML(strings.TrimSuffix(c.Body, "\n"+profileURL+" "+post.Permalink)) + "<br>" + htmlLine
 		}
 		break
 	}
