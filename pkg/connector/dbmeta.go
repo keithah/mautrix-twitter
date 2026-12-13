@@ -108,6 +108,11 @@ type FeedPortalMetadata struct {
 	RetryOrigins map[string]string `json:"retry_origins,omitempty"`
 	// LastError records the most recent poll/fetch failure for `feed status`.
 	LastError string `json:"last_error,omitempty"`
+	// LastErrorRev bumps on every setLastError; backfill
+	// completion clears only if the revision is unchanged
+	// since its fetch started (identical text still counts
+	// as a newer failure).
+	LastErrorRev uint64 `json:"-"`
 }
 
 // CanUseXChat returns true if this conversation has encryption keys
@@ -421,11 +426,10 @@ func recordRetryOrigin(fm *FeedPortalMetadata, id, origin string) {
 	if fm.RetryOrigins == nil {
 		fm.RetryOrigins = make(map[string]string)
 	}
-	if origin != "" {
-		// Fresh capture wins: a post re-seen on a newer page must
-		// resume from that page, not a stale older origin.
-		fm.RetryOrigins[id] = origin
-	}
+	// Always write: "" is a real origin (the head page). Skipping
+	// it would leave a stale continuation cursor that can never
+	// reach a post recaptured at the head.
+	fm.RetryOrigins[id] = origin
 }
 
 // recordRetryContinuation advances a retry's origin to the bottom
@@ -447,6 +451,17 @@ func recordRetryContinuation(fm *FeedPortalMetadata, id, bottomCursor string) {
 		fm.RetryOrigins = make(map[string]string)
 	}
 	fm.RetryOrigins[id] = bottomCursor
+}
+
+// recordRetryContinuationLocked is recordRetryContinuation under
+// the shared lock (poll continuations race backfill retry writes).
+func recordRetryContinuationLocked(locker retryLocker, fm *FeedPortalMetadata, id, bottomCursor string) {
+	if fm == nil || id == "" {
+		return
+	}
+	locker.Lock()
+	defer locker.Unlock()
+	recordRetryContinuation(fm, id, bottomCursor)
 }
 
 // matchesRange reports whether this checkpoint still represents the
@@ -597,6 +612,33 @@ func setLastError(locker interface {
 	locker.Lock()
 	defer locker.Unlock()
 	fm.LastError = msg
+	fm.LastErrorRev++
+}
+
+// errorRevisionLocked reads the error revision under the lock.
+func errorRevisionLocked(locker retryLocker, fm *FeedPortalMetadata) uint64 {
+	if fm == nil {
+		return 0
+	}
+	locker.Lock()
+	defer locker.Unlock()
+	return fm.LastErrorRev
+}
+
+// clearLastErrorIfRevision clears LastError only if the revision
+// still equals rev (no newer failure recorded since). Compare and
+// clear under one lock acquisition.
+func clearLastErrorIfRevision(locker retryLocker, fm *FeedPortalMetadata, rev uint64) bool {
+	if fm == nil {
+		return false
+	}
+	locker.Lock()
+	defer locker.Unlock()
+	if fm.LastErrorRev != rev || fm.LastError == "" {
+		return false
+	}
+	fm.LastError = ""
+	return true
 }
 
 // clearLastError clears LastError under the shared lock; reports

@@ -126,10 +126,13 @@ func collectPollPages(fetch pollPageFetcher, watermark string, maxPages int, sta
 			bottom = page.BottomCursor
 		}
 		// Caught up if this page already reaches the watermark.
+		// Bundled thread-module items are excluded: an older thread
+		// root bundled with newer posts proves nothing about scan
+		// coverage and would stop pagination before newer posts.
 		if watermark != "" {
 			reached := false
 			for _, p := range page.Posts {
-				if compareTweetIDs(p.ID, watermark) <= 0 {
+				if p != nil && !p.InThreadModule && compareTweetIDs(p.ID, watermark) <= 0 {
 					reached = true
 					break
 				}
@@ -308,6 +311,20 @@ func windowFullySettled(posts []*feed.Post, settled map[string]bool) bool {
 		}
 	}
 	return true
+}
+
+// retryJobContains reports whether id is a member of a retry job's
+// ID set. Nil sets (checkpoint jobs) contain everything.
+func retryJobContains(ids []string, id string) bool {
+	if ids == nil {
+		return true
+	}
+	for _, existing := range ids {
+		if existing == id {
+			return true
+		}
+	}
+	return false
 }
 
 func postIDs(posts []*feed.Post) []string {
@@ -589,11 +606,13 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 	// tail save.
 	if !completed {
 		if fmPre := feedMetaOf(home); fmPre != nil {
-			if page.BottomCursor != "" {
-				fmPre.PendingCursor = page.BottomCursor
-			} else {
-				fmPre.PendingCursor = scan.OriginCursor
-			}
+			// Keep the window ORIGIN durable until its posts are
+			// settled or recorded for retry: a restart resumes by
+			// re-walking this window (dedup makes re-delivery a
+			// no-op), never from below undelivered posts. The tail
+			// save below advances PendingCursor to the bottom only
+			// after this poll's delivery + retry recording.
+			fmPre.PendingCursor = scan.OriginCursor
 			fmPre.PendingStopBefore = stopBefore
 			_ = home.Save(ctx)
 		}
@@ -617,6 +636,16 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 	var roomlessBreakouts []*bridgev2.Portal
 	for _, bp := range breakouts {
 		if bp.MXID == "" {
+			// Retry room creation: a portal saved while creation
+			// failed at `feed breakout` time would otherwise never
+			// replay its checkpoint. Success joins replay below;
+			// failure keeps it roomless (checkpoint retained).
+			if cerr := bp.CreateMatrixRoom(ctx, tc.userLogin, tc.feedChatInfo(bp)); cerr == nil && bp.MXID != "" {
+				readyBreakouts = append(readyBreakouts, bp)
+				continue
+			} else if cerr != nil {
+				log.Warn().Err(cerr).Str("portal", string(bp.PortalKey.ID)).Msg("Failed to create room for roomless breakout; keeping checkpoint pending")
+			}
 			// Roomless (creation failed earlier): never deliver and
 			// never advance its watermark past queued events bridgev2
 			// would drop. Track the missed range on the breakout's OWN
@@ -780,25 +809,22 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 				if res.FetchErr != nil && len(res.Posts) == 0 {
 					continue
 				}
-				if !job.isCheckpoint && res.Reason == stopCapMore {
-					foundTarget := false
-					for _, post := range res.Posts {
-						if post != nil && post.ID == job.stop {
-							foundTarget = true
-							break
-						}
-					}
-					if !foundTarget {
-						for _, id := range job.retryIDs {
-							recordRetryContinuation(bm, id, res.BottomCursor)
-						}
-						_ = bp.Save(ctx)
-						continue
-					}
-				}
+				// Capped window: deliver the retry IDs found in it
+				// first (below), then continue only the unreached
+				// IDs from the bottom cursor.
 				tc.cacheFeedAuthors(res.Posts)
 				windowSettled := make(map[string]bool, len(res.Posts))
 				for _, post := range res.Posts {
+					// Restrict to the job's own work: retry jobs
+					// deliver only their recorded IDs (same-page
+					// neighbors are not retry work), checkpoint
+					// jobs only their range.
+					if !job.isCheckpoint && !retryJobContains(job.retryIDs, post.ID) {
+						continue
+					}
+					if job.isCheckpoint && cp != nil && !cp.contains(post.ID) {
+						continue
+					}
 					matched := matchingPosts([]*feed.Post{post}, bm.AuthorID)
 					if len(matched) == 0 {
 						continue
@@ -831,6 +857,28 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 						cp.Covered = true
 					} else if res.Reason == stopCapMore && res.BottomCursor != "" && windowFullySettled(matchingPosts(res.Posts, bm.AuthorID), windowSettled) {
 						cp.Cursor = res.BottomCursor
+					}
+				}
+				if !job.isCheckpoint && res.Reason == stopCapMore {
+					// Continue only IDs this window did not reach;
+					// found IDs keep their containing-page origin
+					// (deliverFeedPostBatch rewrites on fresh
+					// capture) or were settled above.
+					found := make(map[string]bool, len(res.Posts))
+					for _, post := range res.Posts {
+						if post != nil {
+							found[post.ID] = true
+						}
+					}
+					changedRetry := false
+					for _, id := range job.retryIDs {
+						if !found[id] {
+							recordRetryContinuationLocked(&tc.feedVarsLock, bm, id, res.BottomCursor)
+							changedRetry = true
+						}
+					}
+					if changedRetry {
+						_ = bp.Save(ctx)
 					}
 				}
 			}
@@ -934,8 +982,10 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 afterHomeReplay:
 	// Home retry replay: separate bounded scans from recorded page
 	// origins, grouped so same-origin rejects fetch once. Keeps the
-	// head scan flowing even if a retry can never succeed.
-	if !skipBreakouts {
+	// head scan flowing even if a retry can never succeed. Runs
+	// even when breakout lookup failed: home delivery does not
+	// depend on breakout enumeration.
+	{
 		if snap := retrySnapshotLocked(&tc.feedVarsLock, feedMetaOf(home)); len(snap.RetryIDs) > 0 {
 			for origin, ids := range retryGroupsByOrigin(snap) {
 				stop := lowestRetryID(ids)
@@ -944,25 +994,6 @@ afterHomeReplay:
 				}, origin, stop, maxPollCatchupPages)
 				if res.FetchErr != nil && len(res.Posts) == 0 {
 					continue
-				}
-				// Capped before reaching the stop/target: continue
-				// from this window's bottom next retry scan instead
-				// of restarting at a moving head forever.
-				if res.Reason == stopCapMore {
-					foundTarget := false
-					for _, post := range res.Posts {
-						if post != nil && post.ID == stop {
-							foundTarget = true
-							break
-						}
-					}
-					if !foundTarget {
-						for _, id := range ids {
-							recordRetryContinuation(feedMetaOf(home), id, res.BottomCursor)
-						}
-						_ = home.Save(ctx)
-						continue
-					}
 				}
 				tc.cacheFeedAuthors(res.Posts)
 				for _, post := range res.Posts {
@@ -981,6 +1012,26 @@ afterHomeReplay:
 						continue
 					}
 					_ = tc.deliverFeedPostBatch(ctx, home, post, filteredRetry, seed, true, stop, queuedHome, originForPost(res, res.Posts, post))
+				}
+				if res.Reason == stopCapMore {
+					// Continue only IDs this window did not reach;
+					// found IDs were just delivered/settled above.
+					found := make(map[string]bool, len(res.Posts))
+					for _, post := range res.Posts {
+						if post != nil {
+							found[post.ID] = true
+						}
+					}
+					changedRetry := false
+					for _, id := range ids {
+						if !found[id] {
+							recordRetryContinuationLocked(&tc.feedVarsLock, feedMetaOf(home), id, res.BottomCursor)
+							changedRetry = true
+						}
+					}
+					if changedRetry {
+						_ = home.Save(ctx)
+					}
 				}
 			}
 		}

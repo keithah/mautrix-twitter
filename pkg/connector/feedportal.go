@@ -423,7 +423,7 @@ func (tc *TwitterClient) feedFetchMessages(ctx context.Context, params bridgev2.
 	// completion callback (which can run long after a live poll
 	// recorded a newer fetch error) must only clear an error that
 	// is still the one present when this fetch began.
-	errAtStart := lastErrorOf(&tc.feedVarsLock, fm)
+	errRevAtStart := errorRevisionLocked(&tc.feedVarsLock, fm)
 	cursor := string(params.Cursor)
 	if !params.Forward && cursor == "" && fm.LastBottomCursor != "" {
 		// Seed only: bridgev2's backfill task passes an explicit cursor
@@ -547,8 +547,7 @@ func (tc *TwitterClient) feedFetchMessages(ctx context.Context, params bridgev2.
 			fm.LastBottomCursor = bottomCursor
 			changed = true
 		}
-		if cur := lastErrorOf(&tc.feedVarsLock, fm); cur != "" && cur == errAtStart {
-			setLastError(&tc.feedVarsLock, fm, "")
+		if clearLastErrorIfRevision(&tc.feedVarsLock, fm, errRevAtStart) {
 			changed = true
 		}
 		if changed {

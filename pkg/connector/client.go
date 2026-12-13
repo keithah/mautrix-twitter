@@ -649,8 +649,13 @@ func (tc *TwitterClient) connect(ctx context.Context) {
 
 	// Start the home-timeline feed poller (no-op unless feed.enabled).
 	// Reaching Connect's success path re-arms poller installation.
+	// Clear only while this connect's context is still live, under
+	// the poll lock: a connect cancelled by Disconnect must not
+	// re-arm poller installation after Disconnect set the flag.
 	tc.feedPollLock.Lock()
-	tc.feedPollDisconnected = false
+	if ctx.Err() == nil {
+		tc.feedPollDisconnected = false
+	}
 	tc.feedPollLock.Unlock()
 	tc.startFeedPoller(ctx)
 }
