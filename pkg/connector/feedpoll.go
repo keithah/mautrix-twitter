@@ -40,25 +40,30 @@ type pollPageFetcher func(cursor string) (*feed.Page, error)
 // bottom cursor while the fetched page's oldest post is still newer
 // than watermark (previous poll's LastTweetID): posts older than the
 // watermark were already delivered, so reaching them means caught up.
-// Returns posts oldest-first? No: pages are newest-first wire order;
-// callers deliver in slice order (parser output is oldest-first per
-// page, pages concatenated newest page first — deliverFeedPost's
-// watermark guard makes order safe regardless), plus the last bottom
-// cursor seen. A fetch error returns what was collected so far.
-func collectPollPages(fetch pollPageFetcher, watermark string, maxPages int) ([]*feed.Post, string, error) {
+// Returns posts sorted oldest-first across all fetched pages (delivery
+// order matters: the watermark guard would otherwise discard older
+// catch-up posts delivered after newer ones), plus the last bottom
+// cursor seen. A page with no deliverable posts (e.g. all promoted)
+// but an advancing cursor is followed, not discarded. A fetch error
+// returns what was collected so far (still sorted) with the error.
+func collectPollPages(fetch pollPageFetcher, watermark string, maxPages int, startCursors ...string) ([]*feed.Post, string, error) {
 	if maxPages <= 0 {
 		maxPages = 1
 	}
 	var posts []*feed.Post
 	bottom := ""
 	cursor := ""
+	if len(startCursors) > 0 {
+		cursor = startCursors[0]
+	}
 	for i := 0; i < maxPages; i++ {
 		page, err := fetch(cursor)
 		if err != nil {
+			feed.SortByTime(posts)
 			return posts, bottom, err
 		}
-		if page == nil || len(page.Posts) == 0 {
-			return posts, bottom, nil
+		if page == nil {
+			break
 		}
 		posts = append(posts, page.Posts...)
 		if page.BottomCursor != "" {
@@ -75,15 +80,36 @@ func collectPollPages(fetch pollPageFetcher, watermark string, maxPages int) ([]
 				}
 			}
 			if reached {
-				return posts, bottom, nil
+				break
 			}
 		}
 		if page.BottomCursor == "" || page.BottomCursor == cursor {
-			return posts, bottom, nil
+			break
 		}
 		cursor = page.BottomCursor
 	}
+	feed.SortByTime(posts)
 	return posts, bottom, nil
+}
+
+// pageReachesWatermark reports whether posts contain any post at or
+// below watermark (caught up: older posts were already delivered).
+func pageReachesWatermark(posts []*feed.Post, watermark string) bool {
+	if watermark == "" {
+		return true
+	}
+	for _, p := range posts {
+		if p != nil && compareTweetIDs(p.ID, watermark) <= 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// collectPollPagesFrom is collectPollPages with an explicit start
+// cursor (resume) — see collectPollPages.
+func collectPollPagesFrom(fetch pollPageFetcher, startCursor, watermark string, maxPages int) ([]*feed.Post, string, error) {
+	return collectPollPages(fetch, watermark, maxPages, startCursor)
 }
 
 // newestSuccessfulID returns the newest post ID that converted
@@ -107,18 +133,27 @@ func (tc *TwitterConnector) feedEnabled() bool {
 	return tc.Config.Feed.Enabled
 }
 
+// feedPollIntervalSecsBounds: values that overflow time.Duration when
+// converted to nanoseconds panic time.NewTicker. Valid range is
+// [1, maxPollIntervalSecs]; 0 means "use connector default".
+const maxPollIntervalSecs = int(^uint64(0) >> 33) // ~2^31 seconds ≈ 68y, safely inside int64 ns
+
+func validPollIntervalSecs(secs int) bool {
+	return secs >= 1 && secs <= maxPollIntervalSecs
+}
+
 func (tc *TwitterClient) feedPollInterval() time.Duration {
 	// Saved per-login override (`feed set poll_interval`) wins over the
-	// connector config; zero means "use connector default, then 120s".
+	// connector config; zero/invalid means "use connector default, then 120s".
 	if tc != nil && tc.userLogin != nil {
 		if home, err := tc.connector.br.GetExistingPortalByKey(context.Background(), tc.feedHomePortalKey()); err == nil && home != nil {
-			if v := tc.feedVariables(home); v != nil && v.PollIntervalSecs > 0 {
+			if v := tc.feedVariables(home); v != nil && validPollIntervalSecs(v.PollIntervalSecs) {
 				return time.Duration(v.PollIntervalSecs) * time.Second
 			}
 		}
 	}
 	secs := tc.connector.Config.Feed.PollIntervalSecs
-	if secs <= 0 {
+	if !validPollIntervalSecs(secs) {
 		return defaultFeedPollInterval
 	}
 	return time.Duration(secs) * time.Second
@@ -126,15 +161,21 @@ func (tc *TwitterClient) feedPollInterval() time.Duration {
 
 // startFeedPoller launches the per-login poll loop. Safe to call repeatedly;
 // a replacement Connect cancels the previous loop via stopFeedPoller.
+// The cancel swap is atomic under feedPollLock: holding the lock across
+// stop+store prevents two concurrent starts from each stopping the same
+// old loop and leaving one untracked loop running.
 func (tc *TwitterClient) startFeedPoller(ctx context.Context) {
 	if !tc.connector.feedEnabled() || tc.client == nil {
 		return
 	}
-	tc.stopFeedPoller()
 	pollCtx, cancel := context.WithCancel(ctx)
 	tc.feedPollLock.Lock()
+	old := tc.feedPollCancel
 	tc.feedPollCancel = cancel
 	tc.feedPollLock.Unlock()
+	if old != nil {
+		old()
+	}
 	go tc.feedPollLoop(pollCtx)
 }
 
@@ -187,12 +228,26 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 	// On a fetch failure mid-catch-up, deliver what we have and keep the
 	// bottom cursor so the next poll resumes instead of losing the gap.
 	prevWatermark := ""
+	pendingCursor, pendingStop := "", ""
 	if fm := feedMetaOf(home); fm != nil {
 		prevWatermark = fm.LastTweetID
+		pendingCursor, pendingStop = fm.PendingCursor, fm.PendingStopBefore
 	}
-	posts, bottomCursor, fetchErr := collectPollPages(func(cursor string) (*feed.Page, error) {
+	// Resume an interrupted catch-up gap from its saved cursor toward
+	// its original stopping watermark; otherwise start at the head and
+	// stop at the previous watermark. Either way, an interrupted result
+	// (fetch error or page cap before the stop watermark) is persisted
+	// as pending state below instead of being lost.
+	stopBefore := prevWatermark
+	startCursor := ""
+	if pendingCursor != "" {
+		stopBefore = pendingStop
+		startCursor = pendingCursor
+	}
+	posts, bottomCursor, fetchErr := collectPollPagesFrom(func(cursor string) (*feed.Page, error) {
 		return tc.fetchTimelinePage(ctx, 50, cursor)
-	}, prevWatermark, maxPollCatchupPages)
+	}, startCursor, stopBefore, maxPollCatchupPages)
+	caughtUp := fetchErr == nil && (stopBefore == "" || len(posts) == 0 || pageReachesWatermark(posts, stopBefore))
 	if fetchErr != nil && len(posts) == 0 {
 		log.Warn().Err(fetchErr).Msg("Feed poll fetch failed; feed paused this cycle")
 		tc.noteFeedError(ctx, home, fetchErr)
@@ -205,15 +260,38 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 	page := &feed.Page{Posts: posts, BottomCursor: bottomCursor}
 	tc.cacheFeedAuthors(page.Posts)
 
-	// Load breakout portals for this receiver.
-	breakouts, err := tc.feedBreakoutPortals(ctx)
-	if err != nil {
-		log.Warn().Err(err).Msg("Failed to load feed breakout portals")
+	// Load breakout portals for this receiver. If the lookup fails,
+	// deliver to home only WITHOUT advancing anything breakouts would
+	// need: home's watermark advance is per-post in deliverFeedPost,
+	// so skip breakout delivery this cycle and let the next poll's
+	// catch-up (head page still contains the gap's posts while they
+	// are recent) retry them. Roomless breakouts (room creation failed
+	// earlier) are skipped entirely so their watermark stays put.
+	breakouts, breakoutErr := tc.feedBreakoutPortals(ctx)
+	skipBreakouts := false
+	if breakoutErr != nil {
+		log.Warn().Err(breakoutErr).Msg("Failed to load feed breakout portals; skipping breakout delivery this poll")
+		tc.noteFeedError(ctx, home, breakoutErr)
+		skipBreakouts = true
 	}
+	var readyBreakouts []*bridgev2.Portal
+	for _, bp := range breakouts {
+		if bp.MXID == "" {
+			// Roomless (creation failed earlier): never deliver and
+			// never advance its watermark past queued events bridgev2
+			// would drop; it joins delivery once the room exists.
+			continue
+		}
+		readyBreakouts = append(readyBreakouts, bp)
+	}
+	breakouts = readyBreakouts
 
 	homeVars := tc.feedVariables(home)
 	for _, post := range page.Posts {
 		tc.deliverFeedPost(ctx, home, post, homeVars.Filter([]*feed.Post{post}), seed)
+		if skipBreakouts {
+			continue
+		}
 		for _, bp := range breakouts {
 			bm := feedMetaOf(bp)
 			if bm == nil || bm.AuthorID == "" {
@@ -231,15 +309,35 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 
 	// Advance poll state other than the watermark (per-post watermark is
 	// saved in deliverFeedPost only after successful queueing to a portal
-	// that has a room).
+	// that has a room). Persist or clear pending catch-up state: while a
+	// gap is unfinished, the next poll resumes from bottomCursor toward
+	// the ORIGINAL stop watermark (prevWatermark at gap start), so posts
+	// in the gap are delivered oldest-first before newer head posts.
 	fm := feedMetaOf(home)
 	if fm != nil {
 		changed := false
-		if page.BottomCursor != "" && page.BottomCursor != fm.LastBottomCursor {
-			fm.LastBottomCursor = page.BottomCursor
-			changed = true
+		if caughtUp {
+			if fm.PendingCursor != "" || fm.PendingStopBefore != "" {
+				fm.PendingCursor, fm.PendingStopBefore = "", ""
+				changed = true
+			}
+		} else if page.BottomCursor != "" {
+			if fm.PendingCursor != page.BottomCursor {
+				fm.PendingCursor = page.BottomCursor
+				changed = true
+			}
+			if fm.PendingStopBefore != stopBefore {
+				fm.PendingStopBefore = stopBefore
+				changed = true
+			}
 		}
-		if fm.LastError != "" {
+		// NOTE: LastBottomCursor is deliberately NOT overwritten here.
+		// It is only a seed for a cursorless first scroll-up; bridgev2's
+		// backfill task carries the durable cursor after that. Writing
+		// head-page cursors here would reset an in-progress scroll
+		// position back to the head on the next poll. Scroll-back via
+		// feedFetchMessages maintains it (in CompleteCallback).
+		if fetchErr == nil && fm.LastError != "" {
 			fm.LastError = ""
 			changed = true
 		}
@@ -560,6 +658,8 @@ func replyFeedSet(ce *commands.Event, tc *TwitterClient) {
 		fm.Variables = &feed.Variables{}
 	}
 	v := fm.Variables
+	tc.feedVarsLock.Lock()
+	defer tc.feedVarsLock.Unlock()
 	switch key {
 	case "blocked_users":
 		v.BlockedUsers = splitCSV(value)
@@ -588,8 +688,8 @@ func replyFeedSet(ce *commands.Event, tc *TwitterClient) {
 		v.OnlyFollowed = &b
 	case "poll_interval", "poll_interval_secs":
 		var secs int
-		if _, serr := fmt.Sscanf(value, "%d", &secs); serr != nil || secs <= 0 {
-			ce.Reply("`poll_interval` expects a positive number of seconds.")
+		if _, serr := fmt.Sscanf(value, "%d", &secs); serr != nil || !validPollIntervalSecs(secs) {
+			ce.Reply("`poll_interval` expects a positive number of seconds (max %d).", maxPollIntervalSecs)
 			return
 		}
 		v.PollIntervalSecs = secs

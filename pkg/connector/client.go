@@ -70,6 +70,7 @@ type TwitterClient struct {
 	xchatFailuresLoaded     bool
 
 	feedPollLock   sync.Mutex
+	feedVarsLock   sync.Mutex
 	feedPollCancel context.CancelFunc
 
 	runtimeMu      sync.Mutex

@@ -70,6 +70,18 @@ func feedThreadRootID(portalID, rootID, _ string) networkid.MessageID {
 // breakout (e.g. it replies to someone else's post): then only the home
 // copy (bare tweet ID) exists, and pointing at the scoped ID would dangle.
 func (tc *TwitterClient) feedReplyID(ctx context.Context, portal *bridgev2.Portal, replyToID string) networkid.MessageID {
+	return tc.feedReplyIDInBatch(ctx, portal, replyToID, nil)
+}
+
+// feedReplyIDInBatch resolves a reply target, consulting the current
+// backfill batch first: a parent converted in the same batch is not in
+// the DB yet, so the DB-only lookup would fall back to the bare tweet
+// ID and store a dangling reply target (the parent row carries the
+// scoped ID). Batch members win; stored rows next; home bare ID last.
+func (tc *TwitterClient) feedReplyIDInBatch(ctx context.Context, portal *bridgev2.Portal, replyToID string, batch map[string]networkid.MessageID) networkid.MessageID {
+	if id, ok := batch[replyToID]; ok {
+		return id
+	}
 	local := feedMessageID(string(portal.PortalKey.ID), replyToID)
 	if string(portal.PortalKey.ID) == feedPortalPrefixHome {
 		return local
@@ -82,6 +94,40 @@ func (tc *TwitterClient) feedReplyID(ctx context.Context, portal *bridgev2.Porta
 	return networkid.MessageID(replyToID)
 }
 
+// feedMessageIDsForBatch indexes a batch's posts by bare tweet ID to
+// their per-portal message IDs (used for in-batch reply resolution).
+func feedMessageIDsForBatch(portalID string, posts []*feed.Post) map[string]networkid.MessageID {
+	out := make(map[string]networkid.MessageID, len(posts))
+	for _, p := range posts {
+		if p != nil {
+			out[p.ID] = feedMessageID(portalID, p.ID)
+		}
+	}
+	return out
+}
+
+// resolveReplyID is the pure core of feedReplyIDInBatch (no DB):
+// batch hit > scoped local ID > home bare ID. stored reports whether
+// the scoped ID already exists in this portal.
+func resolveReplyID(portalID, replyToID string, batch map[string]networkid.MessageID, stored bool) networkid.MessageID {
+	if id, ok := batch[replyToID]; ok {
+		return id
+	}
+	if portalID == feedPortalPrefixHome || stored {
+		return feedMessageID(portalID, replyToID)
+	}
+	return networkid.MessageID(replyToID)
+}
+
+
+// bareTweetID strips a feed portal scope prefix from a stored message
+// ID, returning the underlying tweet ID (identity for bare home IDs).
+func bareTweetID(id string) string {
+	if i := strings.LastIndex(id, "/"); i >= 0 {
+		return id[i+1:]
+	}
+	return id
+}
 
 func (tc *TwitterClient) feedHomePortalKey() networkid.PortalKey {
 	return networkid.PortalKey{
@@ -162,8 +208,20 @@ func (tc *TwitterClient) ensureFeedPortal(ctx context.Context, key networkid.Por
 }
 
 func (tc *TwitterClient) feedVariables(portal *bridgev2.Portal) *feed.Variables {
+	// Snapshot under the client vars lock: the poll loop is a separate
+	// goroutine from `feed set`; returning the live pointer let a setter
+	// swap a slice header mid-Filter (data race). Callers get a copy.
+	tc.feedVarsLock.Lock()
+	defer tc.feedVarsLock.Unlock()
 	if fm := feedMetaOf(portal); fm != nil && fm.Variables != nil {
-		return fm.Variables
+		cp := *fm.Variables
+		if fm.Variables.BlockedUsers != nil {
+			cp.BlockedUsers = append([]string(nil), fm.Variables.BlockedUsers...)
+		}
+		if fm.Variables.BlockedKeywords != nil {
+			cp.BlockedKeywords = append([]string(nil), fm.Variables.BlockedKeywords...)
+		}
+		return &cp
 	}
 	return &feed.Variables{}
 }
@@ -200,6 +258,13 @@ func (tc *TwitterClient) cacheFeedAuthors(posts []*feed.Post) {
 // convertFeedPost converts one post through the shared DM conversion path.
 // Attachment download/re-host happens inside twitterAttachmentToMatrix.
 func (tc *TwitterClient) convertFeedPost(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, post *feed.Post) (*bridgev2.ConvertedMessage, error) {
+	return tc.convertFeedPostInBatch(ctx, portal, intent, post, nil)
+}
+
+// convertFeedPostInBatch is convertFeedPost with the current backfill
+// batch available for reply resolution (parents converted in the same
+// response aren't in the DB yet).
+func (tc *TwitterClient) convertFeedPostInBatch(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, post *feed.Post, batch map[string]networkid.MessageID) (*bridgev2.ConvertedMessage, error) {
 	converted := tc.convertToMatrix(ctx, portal, intent, post.ToMessageData())
 	if converted == nil || len(converted.Parts) == 0 {
 		return nil, fmt.Errorf("feed conversion produced no parts for post %s", post.ID)
@@ -209,7 +274,7 @@ func (tc *TwitterClient) convertFeedPost(ctx context.Context, portal *bridgev2.P
 	// under its portal-scoped ID, so re-point the reply there; when the
 	// target only exists in home, feedReplyID falls back to the bare ID.
 	if converted.ReplyTo != nil && converted.ReplyTo.MessageID == networkid.MessageID(post.ReplyToID) && post.ReplyToID != "" {
-		resolved := tc.feedReplyID(ctx, portal, post.ReplyToID)
+		resolved := tc.feedReplyIDInBatch(ctx, portal, post.ReplyToID, batch)
 		converted.ReplyTo.MessageID = resolved
 	}
 	// Thread context: posts inside a TimelineTimelineModule (and not the
@@ -286,6 +351,10 @@ func (tc *TwitterClient) feedFetchMessages(ctx context.Context, params bridgev2.
 
 	cursor := string(params.Cursor)
 	if !params.Forward && cursor == "" && fm.LastBottomCursor != "" {
+		// Seed only: bridgev2's backfill task passes an explicit cursor
+		// for every subsequent backward request (task.Cursor =
+		// resp.Cursor), and the poller no longer overwrites this field,
+		// so a cursorless request here is always a fresh scroll-up.
 		cursor = fm.LastBottomCursor
 	}
 
@@ -315,15 +384,19 @@ func (tc *TwitterClient) feedFetchMessages(ctx context.Context, params bridgev2.
 	}
 
 	// Forward fetches dedupe against already-bridged ids around the anchor.
+	// The anchor's stored ID is portal-scoped in breakouts; key the dedup
+	// by its bare tweet ID so the anchor post itself is actually removed.
 	if params.Forward && params.AnchorMessage != nil {
-		seen := map[string]bool{string(params.AnchorMessage.ID): true}
+		anchorID := bareTweetID(string(params.AnchorMessage.ID))
+		seen := map[string]bool{anchorID: true}
 		posts = feed.DedupAfter(posts, seen)
 	}
 
+	batchIDs := feedMessageIDsForBatch(string(portal.PortalKey.ID), posts)
 	msgs := make([]*bridgev2.BackfillMessage, 0, len(posts))
 	succeeded := make(map[string]bool, len(posts))
 	for _, p := range posts {
-		converted, err := tc.convertFeedPost(ctx, portal, tc.feedIntent(), p)
+		converted, err := tc.convertFeedPostInBatch(ctx, portal, tc.feedIntent(), p, batchIDs)
 		if err != nil {
 			log.Warn().Err(err).Str("tweet_id", p.ID).Msg("Failed to convert feed post")
 			continue
@@ -337,36 +410,44 @@ func (tc *TwitterClient) feedFetchMessages(ctx context.Context, params bridgev2.
 		})
 	}
 
-	// Persist poll state. The watermark advances only to the newest post
-	// that converted successfully (a failed newest post must stay
-	// retryable by the next poll), and never moves backward (a backward
-	// scroll-up page holds only older posts).
-	changed := false
-	if wm := newestSuccessfulID(posts, succeeded, fm.LastTweetID); wm != fm.LastTweetID {
-		fm.LastTweetID = wm
-		changed = true
-	}
-	if page.BottomCursor != "" && page.BottomCursor != fm.LastBottomCursor {
-		fm.LastBottomCursor = page.BottomCursor
-		changed = true
-	}
-	if fm.LastError != "" {
-		fm.LastError = ""
-		changed = true
-	}
-	if changed {
-		if err := portal.Save(ctx); err != nil {
-			log.Warn().Err(err).Msg("Failed to save feed poll state")
+	// Poll state (watermark + bottom cursor) is persisted ONLY in the
+	// completion callback: bridgev2 calls it after the batch has been
+	// sent (BatchSend success), and never when the send fails. Saving
+	// here would advance the watermark past posts the room never got,
+	// and the live poll would then skip them permanently. The callback
+	// also fires on the empty/post-cutoff paths in bridgev2, which is
+	// fine: those mean "nothing (more) to deliver from this page".
+	newestOK := newestSuccessfulID(posts, succeeded, fm.LastTweetID)
+	bottomCursor := page.BottomCursor
+	complete := func() {
+		changed := false
+		if newestOK != fm.LastTweetID {
+			fm.LastTweetID = newestOK
+			changed = true
+		}
+		if bottomCursor != "" && bottomCursor != fm.LastBottomCursor {
+			fm.LastBottomCursor = bottomCursor
+			changed = true
+		}
+		if fm.LastError != "" {
+			fm.LastError = ""
+			changed = true
+		}
+		if changed {
+			if err := portal.Save(ctx); err != nil {
+				log.Warn().Err(err).Msg("Failed to save feed poll state")
+			}
 		}
 	}
 
 	hasMore := page.BottomCursor != "" && page.BottomCursor != cursor
 	return &bridgev2.FetchMessagesResponse{
-		Messages:  msgs,
-		Cursor:    networkid.PaginationCursor(page.BottomCursor),
-		HasMore:   hasMore,
-		Forward:   params.Forward,
-		MarkRead:  params.Forward && params.AnchorMessage == nil,
+		Messages:         msgs,
+		Cursor:           networkid.PaginationCursor(page.BottomCursor),
+		HasMore:          hasMore,
+		Forward:          params.Forward,
+		MarkRead:         params.Forward && params.AnchorMessage == nil,
+		CompleteCallback: complete,
 	}, nil
 }
 

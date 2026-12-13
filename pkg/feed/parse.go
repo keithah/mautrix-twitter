@@ -86,7 +86,7 @@ func parseEntry(entry gjson.Result, page *Page) {
 	if itemContent.Get("itemType").String() != "TimelineTweet" {
 		return
 	}
-	if itemContent.Get("tweetDisplayType").String() == "Promoted" || strings.Contains(entryID, "promoted") {
+	if itemContent.Get("tweetDisplayType").String() == "Promoted" || strings.Contains(entryID, "promoted") || itemContent.Get("promotedMetadata").Exists() {
 		return // no ads, ever
 	}
 	post := parseTweetResult(itemContent.Get("tweet_results.result"))
@@ -114,7 +114,7 @@ func parseThreadModule(entryID string, content gjson.Result, page *Page) {
 		if !ic.Exists() || ic.Get("itemType").String() != "TimelineTweet" {
 			continue
 		}
-		if ic.Get("tweetDisplayType").String() == "Promoted" {
+		if ic.Get("tweetDisplayType").String() == "Promoted" || ic.Get("promotedMetadata").Exists() {
 			continue
 		}
 		p := parseTweetResult(ic.Get("tweet_results.result"))
@@ -199,6 +199,16 @@ func parseTweetResult(res gjson.Result) *Post {
 		post.Media = make([]*types.AttachmentInfo, 0, len(ent.Media))
 		for i := range ent.Media {
 			post.Media = append(post.Media, &ent.Media[i])
+		}
+	}
+	// A note entity_set that omits media must not discard legacy media:
+	// attachments live in legacy entities when the note set has none.
+	if useNoteEnt && len(post.Media) == 0 {
+		if legacyEnt := parseEntities(legacy.Get("entities")); legacyEnt != nil && len(legacyEnt.Media) > 0 {
+			post.Media = make([]*types.AttachmentInfo, 0, len(legacyEnt.Media))
+			for i := range legacyEnt.Media {
+				post.Media = append(post.Media, &legacyEnt.Media[i])
+			}
 		}
 	}
 	if rp := res.Get("core.user_results.result.relationship_perspectives.following"); rp.Exists() && rp.Type == gjson.True {

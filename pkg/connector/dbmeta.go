@@ -83,6 +83,11 @@ type FeedPortalMetadata struct {
 	// used for scroll backfill continuity.
 	LastTweetID   string `json:"last_tweet_id,omitempty"`
 	LastBottomCursor string `json:"last_bottom_cursor,omitempty"`
+	// Pending catch-up: an interrupted multi-page poll gap. While set,
+	// polls resume from PendingCursor toward PendingStopBefore instead
+	// of starting at the head. Cleared when the gap is covered.
+	PendingCursor string `json:"pending_cursor,omitempty"`
+	PendingStopBefore string `json:"pending_stop_before,omitempty"`
 	// LastError records the most recent poll/fetch failure for `feed status`.
 	LastError string `json:"last_error,omitempty"`
 }

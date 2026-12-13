@@ -109,20 +109,25 @@ func (p *Post) EffectiveAuthor() *Post {
 }
 
 // Blocked reports whether the post's author matches a blocked user entry.
+// For reposts both the reposter and the original author are checked: the
+// room displays the original's content, so blocking the original author
+// must drop their reposts too.
 func (v *Variables) Blocked(p *Post) bool {
 	if v == nil || len(v.BlockedUsers) == 0 || p == nil {
 		return false
 	}
-	for _, entry := range v.BlockedUsers {
-		e := strings.TrimSpace(strings.TrimPrefix(entry, "@"))
-		if e == "" {
-			continue
-		}
-		if e == p.AuthorID {
-			return true
-		}
-		if p.Author != nil && strings.EqualFold(e, p.Author.ScreenName) {
-			return true
+	for _, candidate := range []*Post{p, p.EffectiveAuthor()} {
+		for _, entry := range v.BlockedUsers {
+			e := strings.TrimSpace(strings.TrimPrefix(entry, "@"))
+			if e == "" {
+				continue
+			}
+			if e == candidate.AuthorID {
+				return true
+			}
+			if candidate.Author != nil && strings.EqualFold(e, candidate.Author.ScreenName) {
+				return true
+			}
 		}
 	}
 	return false
@@ -154,11 +159,23 @@ func (v *Variables) Filter(posts []*Post) []*Post {
 			}
 		}
 		if v != nil && len(v.BlockedKeywords) > 0 {
-			lower := strings.ToLower(p.Text)
+			// Check both the outer text (existing behavior) and the
+			// displayed original text for reposts: conversion shows the
+			// original, whose full text may not appear in the RT preview.
+			texts := []string{p.Text}
+			if p.IsRepost && p.RepostOf != nil && p.RepostOf.Text != p.Text {
+				texts = append(texts, p.RepostOf.Text)
+			}
 			blocked := false
-			for _, kw := range v.BlockedKeywords {
-				if kw != "" && strings.Contains(lower, strings.ToLower(kw)) {
-					blocked = true
+			for _, text := range texts {
+				lower := strings.ToLower(text)
+				for _, kw := range v.BlockedKeywords {
+					if kw != "" && strings.Contains(lower, strings.ToLower(kw)) {
+						blocked = true
+						break
+					}
+				}
+				if blocked {
 					break
 				}
 			}

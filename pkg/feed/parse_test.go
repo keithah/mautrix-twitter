@@ -70,13 +70,14 @@ func TestVariablesFilter(t *testing.T) {
 	}
 	noReplies := false
 	v := &Variables{
-		BlockedUsers:   []string{"@alice"},
+		BlockedUsers:   []string{"@carol"},
 		IncludeReplies: &noReplies,
 	}
 	got := v.Filter(page.Posts)
-	// alice blocked (drops 200), reply dropped (100), repost by dan remains.
-	if len(got) != 1 || got[0].ID != "300" {
-		t.Fatalf("filtered = %+v, want only repost 300", got)
+	// carol blocked (drops 100); reply toggle would drop 100 too.
+	// alice's post (200) and dan's repost of it (300) remain.
+	if len(got) != 2 || got[0].ID != "200" || got[1].ID != "300" {
+		t.Fatalf("filtered = %+v, want 200+300", got)
 	}
 	kw := &Variables{BlockedUsers: []string{"43"}}
 	got = kw.Filter(page.Posts)
