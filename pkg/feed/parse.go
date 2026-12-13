@@ -356,8 +356,8 @@ func parseEntities(ent gjson.Result) *types.Entities {
 		if orig := m.Get("original_info"); orig.Exists() {
 			ai.OriginalInfo = types.OriginalInfo{
 				URL:    orig.Get("url").String(),
-				Width:  int(orig.Get("w").Int()),
-				Height: int(orig.Get("h").Int()),
+				Width:  int(orig.Get("width").Int()),
+				Height: int(orig.Get("height").Int()),
 			}
 		}
 		if vi := m.Get("video_info"); vi.Exists() {

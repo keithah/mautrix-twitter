@@ -114,8 +114,11 @@ func TestCollectPollPagesEmptyCappedKeepsCursor(t *testing.T) {
 // Thread root is set only when the root resolves locally (stored or
 // in this batch) — never for a breakout-scoped root that won't exist.
 func TestThreadRootResolvable(t *testing.T) {
-	if !threadRootResolvable(feedPortalPrefixHome, "105", nil, false) {
-		t.Fatal("home root should always resolve (bare ID identity)")
+	if threadRootResolvable(feedPortalPrefixHome, "105", nil, false) {
+		t.Fatal("home root with no local copy must not resolve (bare ID alone does not prove presence)")
+	}
+	if !threadRootResolvable(feedPortalPrefixHome, "105", map[string]bool{"105": true}, false) {
+		t.Fatal("home root in batch should resolve")
 	}
 	if threadRootResolvable(feedPortalPrefixAuthor+"42", "105", nil, false) {
 		t.Fatal("breakout root with no local copy must not resolve")

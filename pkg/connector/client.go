@@ -72,6 +72,7 @@ type TwitterClient struct {
 	feedPollLock   sync.Mutex
 	feedVarsLock   sync.Mutex
 	feedPollCancel context.CancelFunc
+	feedPollDone   chan struct{}
 
 	runtimeMu      sync.Mutex
 	runtimeGen     uint64

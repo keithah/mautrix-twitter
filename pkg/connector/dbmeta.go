@@ -88,11 +88,13 @@ type FeedPortalMetadata struct {
 	// of starting at the head. Cleared when the gap is covered.
 	PendingCursor string `json:"pending_cursor,omitempty"`
 	PendingStopBefore string `json:"pending_stop_before,omitempty"`
-	// BreakoutCheckpoint is this portal's own delivery boundary for
-	// home-gap posts: home delivery succeeding must never mark a
-	// breakout's missed copy complete. Set while breakout delivery is
-	// skipped/failed for a gap; cleared once breakouts catch up.
-	BreakoutCheckpoint string `json:"breakout_checkpoint,omitempty"`
+	// BreakoutCheckpoint records a missed breakout range (lookup
+	// failure / roomless) to replay on a later healthy poll: the
+	// inclusive ID range [FromID, ToID] plus the timeline cursor to
+	// resume fetching it. Cleared only after the range has actually
+	// been delivered to ready breakouts -- home advancing past the
+	// range must never mark a breakout's missed copy complete.
+	BreakoutCheckpoint *BreakoutCheckpoint `json:"breakout_checkpoint,omitempty"`
 	// LastError records the most recent poll/fetch failure for `feed status`.
 	LastError string `json:"last_error,omitempty"`
 }
@@ -203,5 +205,28 @@ func (m *UserLoginMetadata) GeneratePushKeys() {
 		P256DH:  privateKey.Public().(*ecdh.PublicKey).Bytes(),
 		Auth:    random.Bytes(16),
 		Private: privateKey.Bytes(),
+	}
+}
+
+
+// BreakoutCheckpoint is a missed breakout delivery range awaiting replay.
+type BreakoutCheckpoint struct {
+	// FromID/ToID bound the missed posts (inclusive). Cursor resumes
+	// the timeline fetch for the range on the next healthy poll.
+	FromID string `json:"from_id,omitempty"`
+	ToID   string `json:"to_id,omitempty"`
+	Cursor string `json:"cursor,omitempty"`
+	// DeliveredTo tracks replay progress: posts <= DeliveredTo have
+	// been queued to ready breakouts during replay.
+	DeliveredTo string `json:"delivered_to,omitempty"`
+}
+
+func (cp *BreakoutCheckpoint) needsReplay() bool {
+	return cp != nil && cp.ToID != "" && compareTweetIDs(cp.ToID, cp.DeliveredTo) > 0
+}
+
+func (cp *BreakoutCheckpoint) markDelivered(id string) {
+	if cp != nil && compareTweetIDs(id, cp.DeliveredTo) > 0 {
+		cp.DeliveredTo = id
 	}
 }

@@ -232,9 +232,11 @@ func initCaps() {
 	feedCaps.DeleteForMe = false
 	feedCaps.DisappearingTimer = nil
 	feedCaps.MemberActions = nil
+	// Feed handlers reject room metadata changes (read-only mirror):
+	// advertise rejection so clients don't offer rename/avatar there.
 	feedCaps.State = event.StateFeatureMap{
-		event.StateRoomName.Type:   {Level: event.CapLevelFullySupported},
-		event.StateRoomAvatar.Type: {Level: event.CapLevelFullySupported},
+		event.StateRoomName.Type:   {Level: event.CapLevelRejected},
+		event.StateRoomAvatar.Type: {Level: event.CapLevelRejected},
 	}
 }
 

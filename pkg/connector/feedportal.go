@@ -64,9 +64,10 @@ func feedMessageID(portalID string, tweetID string) networkid.MessageID {
 // identity), otherwise only when the root is already stored here or
 // is part of the current conversion batch.
 func (tc *TwitterClient) threadRootResolvable(ctx context.Context, portal *bridgev2.Portal, rootID string, batch map[string]networkid.MessageID) bool {
-	if string(portal.PortalKey.ID) == feedPortalPrefixHome {
-		return true
-	}
+	// Home included: a bare-ID root only resolves if the room actually
+	// contains it (stored or in this batch). Home's filter can drop a
+	// root while keeping its module reply; threading under a phantom
+	// root must not happen there either.
 	if batch != nil {
 		if _, ok := batch[rootID]; ok {
 			return true
@@ -80,9 +81,7 @@ func (tc *TwitterClient) threadRootResolvable(ctx context.Context, portal *bridg
 // threadRootResolvable is the pure core used by tests: home always
 // resolves; breakouts resolve only via batch or stored presence.
 func threadRootResolvable(portalID, rootID string, batch map[string]bool, stored bool) bool {
-	if portalID == feedPortalPrefixHome || portalID == "" {
-		return true
-	}
+	_ = portalID
 	if batch != nil && batch[rootID] {
 		return true
 	}
@@ -458,18 +457,25 @@ func (tc *TwitterClient) feedFetchMessages(ctx context.Context, params bridgev2.
 	bottomCursor := page.BottomCursor
 	complete := func() {
 		changed := false
-		// Compare at commit time under the vars lock (same lock the
-		// setter uses; the live poll advances LastTweetID without it,
-		// but portal.Save serializes on the DB and the guard below
-		// prevents an older completion from rolling the watermark
-		// back below what live polling already reached).
-		tc.feedVarsLock.Lock()
-		if newestOK != fm.LastTweetID && compareTweetIDs(newestOK, fm.LastTweetID) > 0 {
-			fm.LastTweetID = newestOK
-			changed = true
+		// Backward fetches (scroll-up) NEVER advance the live watermark:
+		// a cursorless backward page can deliver IDs above the live
+		// boundary (191-200 with watermark 100) without covering the
+		// interval below it (101-190); committing 200 would make the
+		// next poll skip that interval forever. Only forward fetches
+		// (and live polls) advance it, and only to a covered boundary.
+		// commitWatermark takes feedVarsLock internally -- the same
+		// lock the live poll uses around its compare+write -- so the
+		// comparison and assignment are atomic in both paths.
+		if params.Forward {
+			if commitWatermark(&tc.feedVarsLock, fm, newestOK) {
+				changed = true
+			}
 		}
-		tc.feedVarsLock.Unlock()
-		if bottomCursor != "" && bottomCursor != fm.LastBottomCursor {
+		// The scroll seed cursor is written only by backward fetches
+		// (or to initialize an empty seed): a forward fetch returning a
+		// head cursor must not replace an established backward
+		// continuation (B3 -> B1 would rescan pages on next scroll-up).
+		if bottomCursor != "" && bottomCursor != fm.LastBottomCursor && (!params.Forward || fm.LastBottomCursor == "") {
 			fm.LastBottomCursor = bottomCursor
 			changed = true
 		}

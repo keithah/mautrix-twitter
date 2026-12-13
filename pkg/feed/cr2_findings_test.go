@@ -53,9 +53,16 @@ func TestFilterKeywordMatchesRepostOriginalText(t *testing.T) {
 	share := cr2Post("300", "77", "bob", "RT @alice: big product launch\u2026")
 	share.IsRepost = true
 	share.RepostOf = orig
-	v := &Variables{BlockedKeywords: []string{"launch", "zebrafishword"}}
+	// zebrafishword appears ONLY in the original's full text (beyond
+	// the outer preview): this assertion fails unless Filter checks
+	// the displayed original text.
+	v := &Variables{BlockedKeywords: []string{"zebrafishword"}}
 	if got := v.Filter([]*Post{share}); len(got) != 0 {
-		t.Fatalf("repost with keyword in original kept: %+v", got)
+		t.Fatalf("repost with keyword only in original kept: %+v", got)
+	}
+	v = &Variables{BlockedKeywords: []string{"launch"}}
+	if got := v.Filter([]*Post{share}); len(got) != 0 {
+		t.Fatalf("repost with keyword in preview kept: %+v", got)
 	}
 	// Outer-text-only match still drops (existing behavior preserved).
 	outerOnly := cr2Post("301", "77", "bob", "launch party")
