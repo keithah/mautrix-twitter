@@ -18,6 +18,7 @@ package feed
 
 import (
 	"fmt"
+	"html"
 	"sort"
 	"strings"
 	"time"
@@ -64,20 +65,20 @@ func (p *Post) TweetID() string { return p.ID }
 
 // Page is one parsed timeline page.
 type Page struct {
-	Posts      []*Post // chronological (oldest first), promoted already dropped
-	TopCursor  string  // cursor above the newest entry (for gap detection/refresh)
-	BottomCursor string // cursor below the oldest entry (scroll pagination)
-	RawCount   int     // entries seen before filtering (diagnostics)
+	Posts        []*Post // chronological (oldest first), promoted already dropped
+	TopCursor    string  // cursor above the newest entry (for gap detection/refresh)
+	BottomCursor string  // cursor below the oldest entry (scroll pagination)
+	RawCount     int     // entries seen before filtering (diagnostics)
 }
 
 // Variables are the per-room filters ("room variables" in the design doc),
 // stored in feed portal metadata and edited from the management room.
 type Variables struct {
-	BlockedUsers     []string `json:"blocked_users,omitempty"`     // numeric ids or @screen_name
-	BlockedKeywords  []string `json:"blocked_keywords,omitempty"`  // substrings, case-insensitive
-	IncludeReplies   *bool    `json:"include_replies,omitempty"`   // nil = platform default (true for X following feed)
-	IncludeReposts   *bool    `json:"include_reposts,omitempty"`   // nil = true
-	OnlyFollowed     *bool    `json:"only_followed,omitempty"`     // nil/false = include suggested (non-followed) authors
+	BlockedUsers     []string `json:"blocked_users,omitempty"`      // numeric ids or @screen_name
+	BlockedKeywords  []string `json:"blocked_keywords,omitempty"`   // substrings, case-insensitive
+	IncludeReplies   *bool    `json:"include_replies,omitempty"`    // nil = platform default (true for X following feed)
+	IncludeReposts   *bool    `json:"include_reposts,omitempty"`    // nil = true
+	OnlyFollowed     *bool    `json:"only_followed,omitempty"`      // nil/false = include suggested (non-followed) authors
 	PollIntervalSecs int      `json:"poll_interval_secs,omitempty"` // 0 = connector default
 }
 
@@ -168,7 +169,9 @@ func (v *Variables) Filter(posts []*Post) []*Post {
 			}
 			blocked := false
 			for _, text := range texts {
-				lower := strings.ToLower(text)
+				// X escapes &, <, > in full_text; match the text users
+				// see. Stored Text stays raw (conversion decodes it).
+				lower := strings.ToLower(html.UnescapeString(text))
 				for _, kw := range v.BlockedKeywords {
 					if kw != "" && strings.Contains(lower, strings.ToLower(kw)) {
 						blocked = true

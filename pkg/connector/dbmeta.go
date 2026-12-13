@@ -272,14 +272,17 @@ func recordRetry(fm *FeedPortalMetadata, id string) {
 }
 
 // clearRetry removes a post ID from the retry set after acceptance.
-func clearRetry(fm *FeedPortalMetadata, id string) {
+func clearRetry(fm *FeedPortalMetadata, id string) bool {
 	if fm == nil || id == "" {
-		return
+		return false
 	}
+	removed := false
 	out := fm.RetryIDs[:0]
 	for _, existing := range fm.RetryIDs {
 		if existing != id {
 			out = append(out, existing)
+		} else {
+			removed = true
 		}
 	}
 	fm.RetryIDs = out
@@ -289,6 +292,7 @@ func clearRetry(fm *FeedPortalMetadata, id string) {
 			fm.RetryOrigins = nil
 		}
 	}
+	return removed
 }
 
 func (fm *FeedPortalMetadata) retryPending() bool {
@@ -382,10 +386,10 @@ func (cp *BreakoutCheckpoint) extend(oldest, newest, originCursor string, unsett
 		// Range grew newer-ward: the saved origin/cursor may point
 		// below the new posts, so replay must restart from this
 		// segment's origin, and old coverage/delivery no longer
-		// proves the enlarged bounds.
-		if originCursor != "" {
-			cp.Cursor = originCursor
-		}
+		// proves the enlarged bounds. An empty originCursor means
+		// "fetch from the head" and must rebase too -- keeping a
+		// stale B1 cursor would start replay below the new posts.
+		cp.Cursor = originCursor
 		cp.Covered = false
 		cp.DeliveredTo = ""
 		cp.Unsettled = nil
@@ -459,6 +463,87 @@ func postIDInRetry(fm *FeedPortalMetadata, id string) bool {
 		}
 	}
 	return false
+}
+
+// lowestRetryID returns the lowest ID in a retry group (or "").
+func lowestRetryID(ids []string) string {
+	lowest := ""
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		if lowest == "" || compareTweetIDs(id, lowest) < 0 {
+			lowest = id
+		}
+	}
+	return lowest
+}
+
+type retryLocker interface {
+	Lock()
+	Unlock()
+}
+
+// retrySnapshotLocked copies retry state under the shared lock.
+func retrySnapshotLocked(locker retryLocker, fm *FeedPortalMetadata) *FeedPortalMetadata {
+	out := &FeedPortalMetadata{}
+	if fm == nil {
+		return out
+	}
+	locker.Lock()
+	defer locker.Unlock()
+	out.RetryIDs = append([]string(nil), fm.RetryIDs...)
+	if fm.RetryOrigins != nil {
+		out.RetryOrigins = make(map[string]string, len(fm.RetryOrigins))
+		for k, v := range fm.RetryOrigins {
+			out.RetryOrigins[k] = v
+		}
+	}
+	return out
+}
+
+// recordRetryLocked adds retry work under the shared lock; reports
+// whether the ID/origin state actually changed.
+func recordRetryLocked(locker retryLocker, fm *FeedPortalMetadata, id, origin string) bool {
+	if fm == nil || id == "" {
+		return false
+	}
+	locker.Lock()
+	defer locker.Unlock()
+	before := len(fm.RetryIDs)
+	hadOrigin := fm.RetryOrigins != nil && fm.RetryOrigins[id] != ""
+	recordRetryOrigin(fm, id, origin)
+	return len(fm.RetryIDs) != before || (origin != "" && !hadOrigin)
+}
+
+// clearRetryLocked removes retry work under the shared lock.
+func clearRetryLocked(locker retryLocker, fm *FeedPortalMetadata, id string) bool {
+	if fm == nil || id == "" {
+		return false
+	}
+	locker.Lock()
+	defer locker.Unlock()
+	return clearRetry(fm, id)
+}
+
+// postIDInRetryLocked reports retry membership under the shared lock.
+func postIDInRetryLocked(locker retryLocker, fm *FeedPortalMetadata, id string) bool {
+	if fm == nil {
+		return false
+	}
+	locker.Lock()
+	defer locker.Unlock()
+	return postIDInRetry(fm, id)
+}
+
+// retryOriginLocked reads a retry origin under the shared lock.
+func retryOriginLocked(locker retryLocker, fm *FeedPortalMetadata, id string) string {
+	if fm == nil {
+		return ""
+	}
+	locker.Lock()
+	defer locker.Unlock()
+	return retryOriginOf(fm, id)
 }
 
 // lastErrorOf reads LastError under the shared lock.

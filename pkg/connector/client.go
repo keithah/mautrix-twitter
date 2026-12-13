@@ -73,6 +73,11 @@ type TwitterClient struct {
 	feedVarsLock   sync.Mutex
 	feedPollCancel context.CancelFunc
 	feedPollDone   chan struct{}
+	// feedPollDisconnected is set by Disconnect (under feedPollLock)
+	// and cleared by a successful Connect. startFeedPoller refuses
+	// to install a poller while disconnected, so a racing
+	// `feed enable` cannot outlive Disconnect.
+	feedPollDisconnected bool
 
 	runtimeMu      sync.Mutex
 	runtimeGen     uint64
@@ -643,6 +648,10 @@ func (tc *TwitterClient) connect(ctx context.Context) {
 	tc.HandleCursorChange(ctx)
 
 	// Start the home-timeline feed poller (no-op unless feed.enabled).
+	// Reaching Connect's success path re-arms poller installation.
+	tc.feedPollLock.Lock()
+	tc.feedPollDisconnected = false
+	tc.feedPollLock.Unlock()
 	tc.startFeedPoller(ctx)
 }
 
@@ -824,6 +833,13 @@ func (tc *TwitterClient) saveUserLoginState(ctx context.Context) error {
 }
 
 func (tc *TwitterClient) Disconnect() {
+	// Mark disconnected FIRST (under the poll lock) so a racing
+	// startFeedPoller either installs before this and gets stopped
+	// below, or sees the flag and refuses. Then stop any poller
+	// installed before Disconnect returns.
+	tc.feedPollLock.Lock()
+	tc.feedPollDisconnected = true
+	tc.feedPollLock.Unlock()
 	tc.stopFeedPoller()
 	tc.cancelConnect()
 	tc.client.Disconnect()

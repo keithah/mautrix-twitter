@@ -365,6 +365,21 @@ func (tc *TwitterClient) feedEventSender(post *feed.Post) bridgev2.EventSender {
 	return tc.MakeEventSender(effective.AuthorID)
 }
 
+// backfillPostSendable reports whether bridgev2's forward sender
+// will keep this post: forward fetches drop everything before the
+// anchor. Posts at/before the anchor must not be indexed as thread
+// roots for later replies in the same batch (the sender drops
+// them; a thread reference to a missing root dangles).
+func backfillPostSendable(post *feed.Post, forward bool, anchorID string) bool {
+	if post == nil {
+		return false
+	}
+	if !forward || anchorID == "" {
+		return true
+	}
+	return compareTweetIDs(post.ID, anchorID) >= 0
+}
+
 // feedFetchMessages serves FetchMessages for feed portals: forward = poll
 // catch-up / seed, backward = scroll-up pagination. Filters (incl. the
 // hard no-ads rule, applied in the parser) apply on every path.
@@ -421,8 +436,9 @@ func (tc *TwitterClient) feedFetchMessages(ctx context.Context, params bridgev2.
 	// Forward fetches dedupe against already-bridged ids around the anchor.
 	// The anchor's stored ID is portal-scoped in breakouts; key the dedup
 	// by its bare tweet ID so the anchor post itself is actually removed.
+	anchorID := ""
 	if params.Forward && params.AnchorMessage != nil {
-		anchorID := bareTweetID(string(params.AnchorMessage.ID))
+		anchorID = bareTweetID(string(params.AnchorMessage.ID))
 		seen := map[string]bool{anchorID: true}
 		posts = feed.DedupAfter(posts, seen)
 	}
@@ -445,7 +461,13 @@ func (tc *TwitterClient) feedFetchMessages(ctx context.Context, params bridgev2.
 			continue
 		}
 		succeeded[p.ID] = true
-		batchIDs[p.ID] = feedMessageID(string(portal.PortalKey.ID), p.ID)
+		// Index only posts the forward sender will keep: a root
+		// before the anchor is dropped by bridgev2, and a later
+		// reply threading under it would reference a missing root.
+		// Stored roots already in the portal stay resolvable via DB.
+		if backfillPostSendable(p, params.Forward, anchorID) {
+			batchIDs[p.ID] = feedMessageID(string(portal.PortalKey.ID), p.ID)
+		}
 		msgs = append(msgs, &bridgev2.BackfillMessage{
 			ConvertedMessage: converted,
 			Sender:           tc.feedEventSender(p),
