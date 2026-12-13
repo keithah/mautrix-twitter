@@ -57,14 +57,19 @@ code with config override keys `create_tweet_query_id`,
 `favorite_tweet_query_id`, `unfavorite_tweet_query_id`, mirroring
 `home_latest_timeline_query_id`.
 
-**Phase 0 probe first** (before any connector code): one live
-`CreateTweet` against a throwaway text (then delete via X web is not
-available — post a reply to own newest tweet instead, minimal noise),
-one `FavoriteTweet`/`UnfavoriteTweet` pair on a known tweet, capture
-exact variables/response shape, record redacted fixtures under
-`pkg/twittermeow/testdata/`. Gate: if CreateTweet needs extra
-payload fields (e.g. `batch_deleted_media_ids`, druid/card fields),
-adjust before proceeding — the probe decides.
+**Phase 0 probe — DONE 2026-12-13** (docker01, login `5483482`).
+QueryIds harvested from the community twitter-openapi placeholder
+(fa0311; stale twikit-era candidates all 404'd): CreateTweet
+`wR5Z_lEibLvkew3tF9w-Sg`, FavoriteTweet `lI07N6Otwv1PhnEgXILM7A`,
+UnfavoriteTweet `ZYKSe-w7KEslx3JhSIk5LA`, DeleteTweet
+`nxpZCY2K-I6QoFHAHeojFQ`. Live sequence executed end-to-end:
+Favorite → `{"favorite_tweet":"Done"}`, Unfavorite → `Done`,
+CreateTweet → created tweet `2132255454613197178` (author
+@keithah, full tweet object with `rest_id`), DeleteTweet → ok.
+Probe tweet deleted immediately after. Redacted shapes:
+`pkg/twittermeow/testdata/writeback_probe.json`. The reply-variant
+variables (`reply.in_reply_to_tweet_id`) were not separately probed —
+standard shape, verified at implementation smoke.
 
 ### Connector (`pkg/connector/handlematrix.go`, `capabilities.go`)
 

@@ -91,3 +91,32 @@ func DefaultGraphQLFeatures() map[string]bool {
 		"responsive_web_enhance_cards_enabled":                              true,
 	}
 }
+
+// ProbeGraphQL performs one raw GraphQL mutation POST with the given
+// operation name + queryId + variables and returns the response body.
+// Used by the write-back Phase 0 probe (and reusable by the eventual
+// CreateTweet/FavoriteTweet ops once their queryIds are confirmed).
+func (c *Client) ProbeGraphQL(ctx context.Context, operation, queryID string, variables map[string]any) ([]byte, error) {
+	body, err := json.Marshal(map[string]any{
+		"variables": variables,
+		"queryId":   queryID,
+		"features":  DefaultGraphQLFeatures(),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal %s payload: %w", operation, err)
+	}
+	url := fmt.Sprintf("https://x.com/i/api/graphql/%s/%s", queryID, operation)
+	_, respBody, err := c.makeAPIRequest(ctx, apiRequestOpts{
+		URL:            url,
+		Method:         http.MethodPost,
+		Body:           body,
+		ContentType:    types.ContentTypeJSON,
+		Referer:        "https://x.com/home",
+		WithClientUUID: true,
+		Idempotent:     true,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("%s request: %w", operation, err)
+	}
+	return respBody, nil
+}
