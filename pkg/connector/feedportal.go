@@ -16,6 +16,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/rs/zerolog"
 	"maunium.net/go/mautrix/bridgev2"
@@ -90,6 +91,12 @@ func (tc *TwitterClient) ensureFeedPortal(ctx context.Context, key networkid.Por
 		if err := portal.CreateMatrixRoom(ctx, tc.userLogin, tc.feedChatInfo(portal)); err != nil {
 			return nil, fmt.Errorf("create feed room: %w", err)
 		}
+	} else {
+		// Repair rooms created before feed rooms gained a proper member
+		// list/capabilities: syncing ChatInfo joins the login owner, pushes
+		// updated room features, and sets the room avatar. No-ops once the
+		// room state matches.
+		portal.UpdateInfo(ctx, tc.feedChatInfo(portal), tc.userLogin, nil, time.Time{})
 	}
 	// Best-effort: put the feed room in the login's personal filtering
 	// space, like DM portals created via the resync path.
