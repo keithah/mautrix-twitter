@@ -39,12 +39,12 @@ func TestCollectPollPagesReportsCapWithMore(t *testing.T) {
 		"B2": {Posts: cr3Range(351, 400, false), BottomCursor: "B3"},
 	}
 	fetch := func(cursor string) (*feed.Page, error) { return pages[cursor], nil }
-	_, bottom, reason := collectPollPages(fetch, "300", 3)
-	if reason != stopCapMore {
-		t.Fatalf("reason = %v, want cap-more (B3 remains)", reason)
+	res := collectPollPages(fetch, "300", 3)
+	if res.Reason != stopCapMore {
+		t.Fatalf("reason = %v, want cap-more (B3 remains)", res.Reason)
 	}
-	if bottom != "B3" {
-		t.Fatalf("bottom = %q, want B3", bottom)
+	if res.BottomCursor != "B3" {
+		t.Fatalf("bottom = %q, want B3", res.BottomCursor)
 	}
 }
 
@@ -55,9 +55,9 @@ func TestCollectPollPagesReportsExhausted(t *testing.T) {
 		"C1": {Posts: cr3Range(151, 200, false), BottomCursor: ""},
 	}
 	fetch := func(cursor string) (*feed.Page, error) { return pages[cursor], nil }
-	_, _, reason := collectPollPagesFrom(fetch, "C1", "100", 3)
-	if reason != stopExhausted {
-		t.Fatalf("reason = %v, want exhausted", reason)
+	res := collectPollPagesFrom(fetch, "C1", "100", 3)
+	if res.Reason != stopExhausted {
+		t.Fatalf("reason = %v, want exhausted", res.Reason)
 	}
 }
 
@@ -75,9 +75,9 @@ func TestCollectPollPagesTieBreaksByID(t *testing.T) {
 		}
 		return pages[cursor], nil
 	}
-	gotAll, _, _ := collectPollPages(fetch, "100", 3)
+	resAll := collectPollPages(fetch, "100", 3)
 	var got []*feed.Post
-	for _, p := range gotAll {
+	for _, p := range resAll.Posts {
 		if p.ID == "101" || p.ID == "102" {
 			got = append(got, p)
 		}
@@ -102,12 +102,12 @@ func TestCollectPollPagesEmptyCappedKeepsCursor(t *testing.T) {
 		"B2": {Posts: nil, BottomCursor: "B3"},
 	}
 	fetch := func(cursor string) (*feed.Page, error) { return pages[cursor], nil }
-	got, bottom, reason := collectPollPages(fetch, "100", 3)
-	if len(got) != 0 {
-		t.Fatalf("posts = %d, want 0", len(got))
+	res := collectPollPages(fetch, "100", 3)
+	if len(res.Posts) != 0 {
+		t.Fatalf("posts = %d, want 0", len(res.Posts))
 	}
-	if bottom != "B3" || reason != stopCapMore {
-		t.Fatalf("bottom=%q reason=%v, want B3/cap-more", bottom, reason)
+	if res.BottomCursor != "B3" || res.Reason != stopCapMore {
+		t.Fatalf("bottom=%q reason=%v, want B3/cap-more", res.BottomCursor, res.Reason)
 	}
 }
 

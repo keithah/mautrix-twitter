@@ -62,10 +62,16 @@ func TestBreakoutCheckpointLifecycle(t *testing.T) {
 	if !cp.needsReplay() {
 		t.Fatal("checkpoint with a recorded range must need replay")
 	}
-	// After a healthy poll replays 101..230 to the breakout, it clears.
+	// Delivery alone doesn't clear it: a partial scan can deliver the
+	// top of the range without ever fetching the bottom. Coverage
+	// (scan reached FromID) plus delivery is required.
 	cp.markDelivered("230")
+	if !cp.needsReplay() {
+		t.Fatal("delivered-but-uncovered checkpoint must still need replay")
+	}
+	cp.Covered = true
 	if cp.needsReplay() {
-		t.Fatal("checkpoint at delivered boundary must not need replay")
+		t.Fatal("covered + delivered checkpoint must not need replay")
 	}
 	// Iterator sanity: string IDs order numerically for snowflakes.
 	posts := cr4Posts(101, 230)

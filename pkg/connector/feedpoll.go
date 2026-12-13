@@ -21,6 +21,7 @@ import (
 	"go.mau.fi/util/ptr"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/commands"
+	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/bridgev2/simplevent"
 
 	"go.mau.fi/mautrix-twitter/pkg/feed"
@@ -62,7 +63,19 @@ func pollStopCompleted(reason pollStopReason) bool {
 	return reason == stopCaughtUp || reason == stopExhausted
 }
 
-func collectPollPages(fetch pollPageFetcher, watermark string, maxPages int, startCursors ...string) ([]*feed.Post, string, pollStopReason) {
+// collectResult bundles a collector scan: posts (oldest-first), the
+// last bottom cursor, the stop reason, the cursor that fetched the
+// FIRST collected page (replay origin), and the original fetch error
+// (preserved verbatim for feed status diagnostics).
+type collectResult struct {
+	Posts        []*feed.Post
+	BottomCursor string
+	OriginCursor string
+	Reason       pollStopReason
+	FetchErr     error
+}
+
+func collectPollPages(fetch pollPageFetcher, watermark string, maxPages int, startCursors ...string) collectResult {
 	if maxPages <= 0 {
 		maxPages = 1
 	}
@@ -72,12 +85,15 @@ func collectPollPages(fetch pollPageFetcher, watermark string, maxPages int, sta
 	if len(startCursors) > 0 {
 		cursor = startCursors[0]
 	}
+	origin := cursor
 	reason := stopExhausted
+	var fetchErr error
 	for i := 0; i < maxPages; i++ {
 		page, err := fetch(cursor)
 		if err != nil {
+			fetchErr = err
 			feed.SortByTime(posts)
-			return posts, bottom, stopError
+			return collectResult{Posts: posts, BottomCursor: bottom, OriginCursor: origin, Reason: stopError, FetchErr: err}
 		}
 		if page == nil {
 			reason = stopExhausted
@@ -119,7 +135,7 @@ func collectPollPages(fetch pollPageFetcher, watermark string, maxPages int, sta
 		cursor = page.BottomCursor
 	}
 	feed.SortByTime(posts)
-	return posts, bottom, reason
+	return collectResult{Posts: posts, BottomCursor: bottom, OriginCursor: origin, Reason: reason, FetchErr: fetchErr}
 }
 
 // pageReachesWatermark reports whether posts contain any post at or
@@ -138,7 +154,7 @@ func pageReachesWatermark(posts []*feed.Post, watermark string) bool {
 
 // collectPollPagesFrom is collectPollPages with an explicit start
 // cursor (resume) — see collectPollPages.
-func collectPollPagesFrom(fetch pollPageFetcher, startCursor, watermark string, maxPages int) ([]*feed.Post, string, pollStopReason) {
+func collectPollPagesFrom(fetch pollPageFetcher, startCursor, watermark string, maxPages int) collectResult {
 	return collectPollPages(fetch, watermark, maxPages, startCursor)
 }
 
@@ -150,6 +166,32 @@ func collectPollPagesFrom(fetch pollPageFetcher, startCursor, watermark string, 
 // given locker (tc.feedVarsLock in both call paths). Compare+assign
 // is atomic w.r.t. the callback and live-poll paths, so neither can
 // roll the other back. Monotonic: never regresses.
+// watermarkOf reads LastTweetID under the same lock commits take.
+func watermarkOf(locker interface {
+	Lock()
+	Unlock()
+}, fm *FeedPortalMetadata) string {
+	if fm == nil {
+		return ""
+	}
+	locker.Lock()
+	defer locker.Unlock()
+	return fm.LastTweetID
+}
+
+func oldestPostID(posts []*feed.Post) string {
+	oldest := ""
+	for _, p := range posts {
+		if p == nil {
+			continue
+		}
+		if oldest == "" || compareTweetIDs(p.ID, oldest) < 0 {
+			oldest = p.ID
+		}
+	}
+	return oldest
+}
+
 func commitWatermark(locker interface {
 	Lock()
 	Unlock()
@@ -306,8 +348,14 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 	prevWatermark := ""
 	pendingCursor, pendingStop := "", ""
 	if fm := feedMetaOf(home); fm != nil {
-		prevWatermark = fm.LastTweetID
+		prevWatermark = watermarkOf(&tc.feedVarsLock, fm)
 		pendingCursor, pendingStop = fm.PendingCursor, fm.PendingStopBefore
+		// Retry work bounds the resume even after scan completion:
+		// resume toward the lowest rejected ID so it is re-fetched
+		// this poll (guard delivers the stop post itself).
+		if len(fm.RetryIDs) > 0 && pendingCursor == "" {
+			pendingStop = fm.RetryIDs[0]
+		}
 	}
 	// Resume an interrupted catch-up gap from its saved cursor toward
 	// its original stopping watermark; otherwise start at the head and
@@ -328,15 +376,23 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 	// before the checkpoint can be cleared. Home already has these
 	// posts; bridgev2 dedup makes any overlap a no-op.
 	var replayPosts []*feed.Post
+	replayScanComplete := false
 	if fm0 := feedMetaOf(home); fm0 != nil && fm0.BreakoutCheckpoint != nil && fm0.BreakoutCheckpoint.needsReplay() {
 		cp := fm0.BreakoutCheckpoint
 		// Stop watermark: the post just below the range. Using FromID
 		// itself as stop means the collector stops once a page contains
 		// FromID (already-delivered territory) -- correct coverage.
-		replay, _, _ := collectPollPagesFrom(func(cursor string) (*feed.Page, error) {
+		replayRes := collectPollPagesFrom(func(cursor string) (*feed.Page, error) {
 			return tc.fetchTimelinePage(ctx, 50, cursor)
 		}, cp.Cursor, cp.FromID, maxPollCatchupPages)
-		for _, rp := range replay {
+		replayScanComplete = pollStopCompleted(replayRes.Reason)
+		if replayScanComplete {
+			cp.Covered = true
+		} else if replayRes.BottomCursor != "" {
+			cp.Cursor = replayRes.BottomCursor
+			_ = home.Save(ctx)
+		}
+		for _, rp := range replayRes.Posts {
 			if compareTweetIDs(rp.ID, cp.FromID) >= 0 && compareTweetIDs(rp.ID, cp.ToID) <= 0 {
 				replayPosts = append(replayPosts, rp)
 			}
@@ -345,13 +401,13 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 			tc.cacheFeedAuthors(replayPosts)
 		}
 	}
-	posts, bottomCursor, stopReason := collectPollPagesFrom(func(cursor string) (*feed.Page, error) {
+	scan := collectPollPagesFrom(func(cursor string) (*feed.Page, error) {
 		return tc.fetchTimelinePage(ctx, 50, cursor)
 	}, startCursor, stopBefore, maxPollCatchupPages)
-	var fetchErr error
-	if stopReason == stopError {
-		fetchErr = fmt.Errorf("timeline catch-up fetch failed")
-	}
+	posts, bottomCursor, stopReason := scan.Posts, scan.BottomCursor, scan.Reason
+	// Preserve the original fetch error verbatim (bad query override
+	// vs network failure must stay distinguishable in feed status).
+	fetchErr := scan.FetchErr
 	completed := pollStopCompleted(stopReason)
 	if stopBefore == "" {
 		// No watermark yet (first seed): a non-empty scan is complete
@@ -385,16 +441,57 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 		skipBreakouts = true
 	}
 	var readyBreakouts []*bridgev2.Portal
+	var roomlessBreakouts []*bridgev2.Portal
 	for _, bp := range breakouts {
 		if bp.MXID == "" {
 			// Roomless (creation failed earlier): never deliver and
 			// never advance its watermark past queued events bridgev2
-			// would drop; it joins delivery once the room exists.
+			// would drop. Track the missed range on the breakout's OWN
+			// checkpoint so it replays once the room exists.
+			roomlessBreakouts = append(roomlessBreakouts, bp)
 			continue
 		}
 		readyBreakouts = append(readyBreakouts, bp)
 	}
 	breakouts = readyBreakouts
+	if len(roomlessBreakouts) > 0 && len(posts) > 0 {
+		for _, bp := range roomlessBreakouts {
+			bm := feedMetaOf(bp)
+			if bm == nil || bm.AuthorID == "" {
+				continue
+			}
+			var oldest, newest string
+			for _, post := range posts {
+				eff := post
+				if post.IsRepost && post.RepostOf != nil {
+					eff = post.RepostOf
+				}
+				if eff.AuthorID == bm.AuthorID || post.AuthorID == bm.AuthorID {
+					if oldest == "" || compareTweetIDs(post.ID, oldest) < 0 {
+						oldest = post.ID
+					}
+					if newest == "" || compareTweetIDs(post.ID, newest) > 0 {
+						newest = post.ID
+					}
+				}
+			}
+			if oldest == "" {
+				continue
+			}
+			cp := bm.BreakoutCheckpoint
+			if cp == nil {
+				cp = &BreakoutCheckpoint{FromID: oldest, Cursor: scan.OriginCursor}
+				bm.BreakoutCheckpoint = cp
+			}
+			if compareTweetIDs(oldest, cp.FromID) < 0 {
+				cp.FromID = oldest
+			}
+			if compareTweetIDs(newest, cp.ToID) > 0 {
+				cp.ToID = newest
+			}
+			_ = bp.Save(ctx)
+		}
+	}
 
 	if skipBreakouts {
 		// Record the missed range + resume cursor so a later healthy
@@ -413,15 +510,31 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 			if compareTweetIDs(newest, cp.ToID) > 0 {
 				cp.ToID = newest
 			}
-			if page.BottomCursor != "" {
-				cp.Cursor = page.BottomCursor
+			// Store the cursor that FETCHED the first missed page (scan
+			// origin), not the bottom cursor after it: replay must
+			// start at/above the missed range, walking down to FromID.
+			// As the range grows newer-ward, the origin stays correct
+			// (still the first page of the range).
+			if cp.Cursor == "" {
+				cp.Cursor = scan.OriginCursor
 			}
 			_ = home.Save(ctx)
 		}
 	}
 	homeVars := tc.feedVariables(home)
+	queuedHome := make(map[string]networkid.MessageID)
+	queuedByPortal := make(map[string]map[string]networkid.MessageID)
+	queuedFor := func(bp *bridgev2.Portal) map[string]networkid.MessageID {
+		key := string(bp.PortalKey.ID)
+		m, ok := queuedByPortal[key]
+		if !ok {
+			m = make(map[string]networkid.MessageID)
+			queuedByPortal[key] = m
+		}
+		return m
+	}
 	for _, post := range page.Posts {
-		tc.deliverFeedPost(ctx, home, post, homeVars.Filter([]*feed.Post{post}), seed, pendingCursor != "", stopBefore)
+		tc.deliverFeedPostBatch(ctx, home, post, homeVars.Filter([]*feed.Post{post}), seed, pendingCursor != "", stopBefore, queuedHome)
 		if skipBreakouts {
 			continue
 		}
@@ -443,14 +556,18 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 					bStop = bm2.BreakoutCheckpoint.FromID
 					resumedBP = true
 				}
-				tc.deliverFeedPost(ctx, bp, post, tc.feedVariables(bp).Filter([]*feed.Post{post}), seed, resumedBP, bStop)
+				tc.deliverFeedPostBatch(ctx, bp, post, tc.feedVariables(bp).Filter([]*feed.Post{post}), seed, resumedBP, bStop, queuedFor(bp))
 			}
 		}
 	}
 
 	// Replay missed breakout range (breakouts only; home has these).
+	// A post counts delivered only when every matching ready breakout
+	// accepted it (or intentionally filtered it); a queue rejection
+	// stays pending via that breakout's RetryIDs.
 	if !skipBreakouts && len(replayPosts) > 0 {
 		for _, post := range replayPosts {
+			settled := true
 			for _, bp := range breakouts {
 				bm := feedMetaOf(bp)
 				if bm == nil || bm.AuthorID == "" {
@@ -461,11 +578,15 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 					eff = post.RepostOf
 				}
 				if eff.AuthorID == bm.AuthorID || post.AuthorID == bm.AuthorID {
-					tc.deliverFeedPost(ctx, bp, post, tc.feedVariables(bp).Filter([]*feed.Post{post}), seed, true, "")
+					if !tc.deliverFeedPost(ctx, bp, post, tc.feedVariables(bp).Filter([]*feed.Post{post}), seed, true, "") {
+						settled = false
+					}
 				}
 			}
-			if fmR := feedMetaOf(home); fmR != nil && fmR.BreakoutCheckpoint != nil {
-				fmR.BreakoutCheckpoint.markDelivered(post.ID)
+			if settled {
+				if fmR := feedMetaOf(home); fmR != nil && fmR.BreakoutCheckpoint != nil {
+					fmR.BreakoutCheckpoint.markDelivered(post.ID)
+				}
 			}
 		}
 		_ = home.Save(ctx)
@@ -480,7 +601,7 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 	fm := feedMetaOf(home)
 	if fm != nil {
 		changed := false
-		if completed {
+		if completed && !fm.retryPending() {
 			if fm.PendingCursor != "" || fm.PendingStopBefore != "" {
 				fm.PendingCursor, fm.PendingStopBefore = "", ""
 				changed = true
@@ -565,7 +686,10 @@ func deliverGuardBlocks(postID, live string, resumed bool, stopBefore string) bo
 		if stopBefore == "" {
 			return false
 		}
-		return compareTweetIDs(postID, stopBefore) <= 0
+		// Strictly below the stop is blocked; the stop post itself is
+		// the retry boundary and must be delivered (dedup makes
+		// re-delivery of an already-sent stop post a no-op).
+		return compareTweetIDs(postID, stopBefore) < 0
 	}
 	if live == "" {
 		return false
@@ -573,9 +697,21 @@ func deliverGuardBlocks(postID, live string, resumed bool, stopBefore string) bo
 	return compareTweetIDs(postID, live) <= 0
 }
 
-func (tc *TwitterClient) deliverFeedPost(ctx context.Context, portal *bridgev2.Portal, post *feed.Post, filtered []*feed.Post, seed, resumed bool, stopBefore string) {
+// deliverFeedPost attempts one post delivery. Returns true when the
+// post is settled for this.portal: queued-and-accepted, OR filtered
+// out by this room's vars (intentional skip). False means retryable
+// failure (conversion error or synchronous queue rejection) -- the
+// caller must not mark the post delivered/replayed.
+func (tc *TwitterClient) deliverFeedPost(ctx context.Context, portal *bridgev2.Portal, post *feed.Post, filtered []*feed.Post, seed, resumed bool, stopBefore string) bool {
+	return tc.deliverFeedPostBatch(ctx, portal, post, filtered, seed, resumed, stopBefore, nil)
+}
+
+// deliverFeedPostBatch is deliverFeedPost with the poll loop's
+// accepted-IDs set for this portal: roots queued earlier in the same
+// poll (accepted but not yet stored) resolve as thread roots.
+func (tc *TwitterClient) deliverFeedPostBatch(ctx context.Context, portal *bridgev2.Portal, post *feed.Post, filtered []*feed.Post, seed, resumed bool, stopBefore string, queued map[string]networkid.MessageID) bool {
 	if len(filtered) == 0 {
-		return
+		return true // intentionally filtered: settled, not a failure
 	}
 	fm := feedMetaOf(portal)
 	// Resumed-gap delivery: posts belong to an older gap whose live
@@ -584,22 +720,19 @@ func (tc *TwitterClient) deliverFeedPost(ctx context.Context, portal *bridgev2.P
 	// stop watermark instead; bridgev2's (receiver, scoped-ID) dedup
 	// makes re-delivery of already-sent posts a no-op. The live
 	// watermark stays monotonic and is only advanced below.
-	live := ""
-	if fm != nil {
-		live = fm.LastTweetID
-	}
+	live := watermarkOf(&tc.feedVarsLock, fm)
 	if fm != nil && !seed && deliverGuardBlocks(post.ID, live, resumed, stopBefore) {
-		return
+		return true // already settled by an earlier delivery
 	}
-	converted, err := tc.convertFeedPost(ctx, portal, tc.feedIntent(), post)
+	converted, err := tc.convertFeedPostInBatch(ctx, portal, tc.feedIntent(), post, queued)
 	if err != nil {
-		zerolog.Ctx(ctx).Error().Err(err).Str("tweet_id", post.ID).Msg("Failed to convert feed post for poll delivery; watermark will advance past it this poll -- scroll-back can recover it, see BreakoutCheckpoint note")
-		// Retry path: the next poll's catch-up starts from the previous
-		// watermark, so a post AT the watermark is re-fetched and
-		// re-delivered (dedup by scoped ID). Posts strictly below an
-		// advanced watermark rely on scroll-back. Recording a pending
-		// stop here instead would restart-loop on a poison conversion.
-		return
+		zerolog.Ctx(ctx).Error().Err(err).Str("tweet_id", post.ID).Msg("Failed to convert feed post for poll delivery; recording for retry next poll")
+		// Retry work (RetryIDs) survives scan completion and is
+		// re-fetched by resumed polls. A permanently poison conversion
+		// retries once per poll interval with loud logs -- bounded and
+		// visible, and the rest of the feed is not held hostage.
+		tc.recordFeedConversionFailure(ctx, portal, post.ID)
+		return false
 	}
 	res := tc.userLogin.QueueRemoteEvent(&simplevent.PreConvertedMessage{
 		EventMeta: simplevent.EventMeta{
@@ -627,11 +760,18 @@ func (tc *TwitterClient) deliverFeedPost(ctx context.Context, portal *bridgev2.P
 		// and stopping the whole feed behind it would be worse.
 		zerolog.Ctx(ctx).Error().Str("tweet_id", post.ID).Msg("Feed post queue rejected by bridgev2 (synchronous reject); not advancing watermark, will retry next poll")
 		tc.recordFeedConversionFailure(ctx, portal, post.ID)
-		return
+		return false
 	}
-	if fm != nil && commitWatermark(&tc.feedVarsLock, fm, post.ID) {
-		_ = portal.Save(ctx)
+	if fm != nil {
+		clearRetry(fm, post.ID)
+		if commitWatermark(&tc.feedVarsLock, fm, post.ID) {
+			_ = portal.Save(ctx)
+		}
 	}
+	if queued != nil {
+		queued[post.ID] = feedMessageID(string(portal.PortalKey.ID), post.ID)
+	}
+	return true
 }
 
 // recordFeedConversionFailure persists the lowest failed post ID as
@@ -642,6 +782,10 @@ func (tc *TwitterClient) recordFeedConversionFailure(ctx context.Context, portal
 	if fm == nil {
 		return
 	}
+	// RetryIDs persist independently of scan completion (the pending
+	// stop alone doesn't identify retry work); the pending stop also
+	// bounds the resumed fetch so the retried post is re-fetched.
+	recordRetry(fm, postID)
 	if fm.PendingStopBefore == "" || compareTweetIDs(postID, fm.PendingStopBefore) < 0 {
 		fm.PendingStopBefore = postID
 	}
@@ -743,7 +887,7 @@ func replyFeedStatus(ce *commands.Event, tc *TwitterClient) {
 	b.WriteString("**X feed status**\n\n")
 	b.WriteString(fmt.Sprintf("* Home room: `%s`\n", home.PortalKey.ID))
 	if fm != nil {
-		b.WriteString(fmt.Sprintf("* Last tweet: `%s`\n", emptyDash(fm.LastTweetID)))
+		b.WriteString(fmt.Sprintf("* Last tweet: `%s`\n", emptyDash(watermarkOf(&tc.feedVarsLock, fm))))
 		if fm.LastError != "" {
 			b.WriteString(fmt.Sprintf("* Last error: %s\n", fm.LastError))
 		}

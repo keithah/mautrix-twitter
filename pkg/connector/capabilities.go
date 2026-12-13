@@ -230,6 +230,7 @@ func initCaps() {
 	feedCaps.Edit = event.CapLevelRejected
 	feedCaps.Delete = event.CapLevelRejected
 	feedCaps.DeleteForMe = false
+	feedCaps.DeleteChat = false
 	feedCaps.DisappearingTimer = nil
 	feedCaps.MemberActions = nil
 	// Feed handlers reject room metadata changes (read-only mirror):

@@ -19,6 +19,7 @@ package connector
 import (
 	"crypto/ecdh"
 	"crypto/rand"
+	"sort"
 	"time"
 
 	"go.mau.fi/util/exerrors"
@@ -95,6 +96,11 @@ type FeedPortalMetadata struct {
 	// been delivered to ready breakouts -- home advancing past the
 	// range must never mark a breakout's missed copy complete.
 	BreakoutCheckpoint *BreakoutCheckpoint `json:"breakout_checkpoint,omitempty"`
+
+	// RetryIDs are posts whose delivery was rejected (conversion or
+	// synchronous queue failure) and must be retried independent of
+	// scan completion. Cleared only after acceptance. Sorted.
+	RetryIDs []string `json:"retry_ids,omitempty"`
 	// LastError records the most recent poll/fetch failure for `feed status`.
 	LastError string `json:"last_error,omitempty"`
 }
@@ -219,10 +225,57 @@ type BreakoutCheckpoint struct {
 	// DeliveredTo tracks replay progress: posts <= DeliveredTo have
 	// been queued to ready breakouts during replay.
 	DeliveredTo string `json:"delivered_to,omitempty"`
+	// Covered is set once a replay scan reached the lower boundary
+	// (FromID or below), proving the whole range was fetched.
+	Covered bool `json:"covered,omitempty"`
 }
 
+// needsReplay is true while the missed range has not been fully
+// covered by a replay scan AND delivered. DeliveredTo reaching ToID
+// alone is not enough: a partial scan (error/cap) can deliver the
+// top of the range while the bottom was never fetched. Coverage is
+// recorded separately (Covered) once a scan reaches the lower
+// boundary; the checkpoint clears only when both hold.
 func (cp *BreakoutCheckpoint) needsReplay() bool {
-	return cp != nil && cp.ToID != "" && compareTweetIDs(cp.ToID, cp.DeliveredTo) > 0
+	return cp != nil && cp.ToID != "" && (!cp.Covered || compareTweetIDs(cp.ToID, cp.DeliveredTo) > 0)
+}
+
+// coversRange reports whether a scan whose oldest fetched post is
+// stopID has covered this checkpoint's lower boundary.
+func (cp *BreakoutCheckpoint) coversRange(stopID string) bool {
+	return cp != nil && (stopID == "" || compareTweetIDs(stopID, cp.FromID) <= 0)
+}
+
+// recordRetry adds a rejected post ID to the retry set (deduped, sorted).
+func recordRetry(fm *FeedPortalMetadata, id string) {
+	if fm == nil || id == "" {
+		return
+	}
+	for _, existing := range fm.RetryIDs {
+		if existing == id {
+			return
+		}
+	}
+	fm.RetryIDs = append(fm.RetryIDs, id)
+	sort.Strings(fm.RetryIDs)
+}
+
+// clearRetry removes a post ID from the retry set after acceptance.
+func clearRetry(fm *FeedPortalMetadata, id string) {
+	if fm == nil || id == "" {
+		return
+	}
+	out := fm.RetryIDs[:0]
+	for _, existing := range fm.RetryIDs {
+		if existing != id {
+			out = append(out, existing)
+		}
+	}
+	fm.RetryIDs = out
+}
+
+func (fm *FeedPortalMetadata) retryPending() bool {
+	return fm != nil && len(fm.RetryIDs) > 0
 }
 
 func (cp *BreakoutCheckpoint) markDelivered(id string) {

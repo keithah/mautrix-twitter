@@ -33,20 +33,20 @@ func TestCollectPollPagesSortsOldestFirst(t *testing.T) {
 		"B1": {Posts: cr2Range(301, 400), BottomCursor: "B2"},
 	}
 	fetch := func(cursor string) (*feed.Page, error) { return pages[cursor], nil }
-	got, _, reason := collectPollPages(fetch, "350", 3)
-	if reason != stopCaughtUp {
-		t.Fatalf("reason = %v, want caught-up", reason)
+	res := collectPollPages(fetch, "350", 3)
+	if res.Reason != stopCaughtUp {
+		t.Fatalf("reason = %v, want caught-up", res.Reason)
 	}
-	if len(got) != 200 {
-		t.Fatalf("collected %d, want 200", len(got))
+	if len(res.Posts) != 200 {
+		t.Fatalf("collected %d, want 200", len(res.Posts))
 	}
-	for i := 1; i < len(got); i++ {
-		if compareTweetIDs(got[i-1].ID, got[i].ID) >= 0 {
-			t.Fatalf("not oldest-first at %d: %s then %s", i, got[i-1].ID, got[i].ID)
+	for i := 1; i < len(res.Posts); i++ {
+		if compareTweetIDs(res.Posts[i-1].ID, res.Posts[i].ID) >= 0 {
+			t.Fatalf("not oldest-first at %d: %s then %s", i, res.Posts[i-1].ID, res.Posts[i].ID)
 		}
 	}
-	if got[0].ID != "301" || got[len(got)-1].ID != "500" {
-		t.Fatalf("range %s..%s, want 301..500", got[0].ID, got[len(got)-1].ID)
+	if res.Posts[0].ID != "301" || res.Posts[len(res.Posts)-1].ID != "500" {
+		t.Fatalf("range %s..%s, want 301..500", res.Posts[0].ID, res.Posts[len(res.Posts)-1].ID)
 	}
 }
 
@@ -59,15 +59,15 @@ func TestCollectPollPagesFollowsCursorOnEmptyPage(t *testing.T) {
 		"B2": {Posts: cr2Range(401, 450), BottomCursor: "B3"},
 	}
 	fetch := func(cursor string) (*feed.Page, error) { return pages[cursor], nil }
-	got, bottom, reason := collectPollPages(fetch, "420", 5)
-	if reason != stopCaughtUp {
-		t.Fatalf("reason = %v, want caught-up", reason)
+	res := collectPollPages(fetch, "420", 5)
+	if res.Reason != stopCaughtUp {
+		t.Fatalf("reason = %v, want caught-up", res.Reason)
 	}
-	if len(got) != 100 {
-		t.Fatalf("collected %d, want 100 (pages 1+3)", len(got))
+	if len(res.Posts) != 100 {
+		t.Fatalf("collected %d, want 100 (pages 1+3)", len(res.Posts))
 	}
-	if bottom != "B3" {
-		t.Fatalf("bottom = %q, want B3", bottom)
+	if res.BottomCursor != "B3" {
+		t.Fatalf("bottom = %q, want B3", res.BottomCursor)
 	}
 }
 

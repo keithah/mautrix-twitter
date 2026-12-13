@@ -95,15 +95,15 @@ func TestCollectPollPagesStopsAtWatermark(t *testing.T) {
 		}
 		return p, nil
 	}
-	got, bottom, reason := collectPollPages(fetch, "350", 3)
-	if reason != stopCaughtUp {
-		t.Fatalf("reason = %v, want caught-up", reason)
+	res := collectPollPages(fetch, "350", 3)
+	if res.Reason != stopCaughtUp {
+		t.Fatalf("reason = %v, want caught-up", res.Reason)
 	}
-	if len(got) != 200 {
-		t.Fatalf("collected %d posts, want 200 (two pages)", len(got))
+	if len(res.Posts) != 200 {
+		t.Fatalf("collected %d posts, want 200 (two pages)", len(res.Posts))
 	}
-	if bottom != "B2" {
-		t.Fatalf("bottom cursor = %q, want B2", bottom)
+	if res.BottomCursor != "B2" {
+		t.Fatalf("bottom cursor = %q, want B2", res.BottomCursor)
 	}
 }
 
@@ -117,14 +117,14 @@ func TestCollectPollPagesStopsWhenCaughtUpFirstPage(t *testing.T) {
 		}
 		return pages[cursor], nil
 	}
-	got, bottom, reason := collectPollPages(fetch, "450", 3)
-	if reason != stopCaughtUp {
-		t.Fatalf("reason = %v, want caught-up (must not request B1)", reason)
+	res := collectPollPages(fetch, "450", 3)
+	if res.Reason != stopCaughtUp {
+		t.Fatalf("reason = %v, want caught-up (must not request B1)", res.Reason)
 	}
-	if len(got) != 100 {
-		t.Fatalf("collected %d, want 100 (one page)", len(got))
+	if len(res.Posts) != 100 {
+		t.Fatalf("collected %d, want 100 (one page)", len(res.Posts))
 	}
-	if bottom != "B1" {
-		t.Fatalf("bottom = %q, want B1", bottom)
+	if res.BottomCursor != "B1" {
+		t.Fatalf("bottom = %q, want B1", res.BottomCursor)
 	}
 }

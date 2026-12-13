@@ -211,10 +211,15 @@ func parseTweetResult(res gjson.Result) *Post {
 	}
 	// A note entity_set that omits media must not discard legacy media:
 	// attachments live in legacy entities when the note set has none.
+	// Legacy/extended indices point into the preview full_text, which
+	// the note text replaced: carrying them over would let the
+	// converter delete prose ranges from the note caption. Clear them
+	// whenever the displayed text is the note text (not the preview).
 	if useNoteEnt && len(post.Media) == 0 {
 		if legacyEnt := parseEntities(legacy.Get("entities")); legacyEnt != nil && len(legacyEnt.Media) > 0 {
 			post.Media = make([]*types.AttachmentInfo, 0, len(legacyEnt.Media))
 			for i := range legacyEnt.Media {
+				legacyEnt.Media[i].Indices = nil
 				post.Media = append(post.Media, &legacyEnt.Media[i])
 			}
 		}
@@ -226,6 +231,9 @@ func parseTweetResult(res gjson.Result) *Post {
 	if ext := parseEntities(legacy.Get("extended_entities")); ext != nil && len(ext.Media) > 0 {
 		post.Media = make([]*types.AttachmentInfo, 0, len(ext.Media))
 		for i := range ext.Media {
+			if useNoteEnt {
+				ext.Media[i].Indices = nil
+			}
 			post.Media = append(post.Media, &ext.Media[i])
 		}
 	}
@@ -253,14 +261,23 @@ func parseTweetResult(res gjson.Result) *Post {
 	}
 	// Retweet unwrapping: legacy.retweeted_status_result holds the original.
 	if rt := legacy.Get("retweeted_status_result"); rt.Exists() && rt.IsObject() {
-		if orig := parseTweetResult(rt.Get("result")); orig != nil {
-			post.IsRepost = true
-			post.RepostOf = orig
-			// The repost's own timestamp/author describe the share; the
-			// original's describe the content. Feed ordering uses the
-			// share time (when it entered the home timeline).
-			post.Promoted = false
+		// A repost whose original cannot be parsed (tombstone/deleted)
+		// must be rejected outright: degrading it to a preview post
+		// would slip past include_reposts=false and display the RT
+		// preview text as if it were the content.
+		if !rt.Get("result").Exists() {
+			return nil
 		}
+		orig := parseTweetResult(rt.Get("result"))
+		if orig == nil {
+			return nil
+		}
+		post.IsRepost = true
+		post.RepostOf = orig
+		// The repost's own timestamp/author describe the share; the
+		// original's describe the content. Feed ordering uses the
+		// share time (when it entered the home timeline).
+		post.Promoted = false
 	}
 	return post
 }

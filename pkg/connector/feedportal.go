@@ -428,7 +428,11 @@ func (tc *TwitterClient) feedFetchMessages(ctx context.Context, params bridgev2.
 		posts = feed.DedupAfter(posts, seen)
 	}
 
-	batchIDs := feedMessageIDsForBatch(string(portal.PortalKey.ID), posts)
+	// Incremental batch: a post enters the resolvable set only AFTER
+	// successful conversion. Indexing the whole filtered page upfront
+	// would let a reply thread under a root that produced no parts
+	// (or is later dropped by the sender cutoff) -- a dangling root.
+	batchIDs := make(map[string]networkid.MessageID, len(posts))
 	msgs := make([]*bridgev2.BackfillMessage, 0, len(posts))
 	succeeded := make(map[string]bool, len(posts))
 	for _, p := range posts {
@@ -438,6 +442,7 @@ func (tc *TwitterClient) feedFetchMessages(ctx context.Context, params bridgev2.
 			continue
 		}
 		succeeded[p.ID] = true
+		batchIDs[p.ID] = feedMessageID(string(portal.PortalKey.ID), p.ID)
 		msgs = append(msgs, &bridgev2.BackfillMessage{
 			ConvertedMessage: converted,
 			Sender:           tc.feedEventSender(p),
@@ -453,7 +458,17 @@ func (tc *TwitterClient) feedFetchMessages(ctx context.Context, params bridgev2.
 	// and the live poll would then skip them permanently. The callback
 	// also fires on the empty/post-cutoff paths in bridgev2, which is
 	// fine: those mean "nothing (more) to deliver from this page".
-	newestOK := newestSuccessfulID(posts, succeeded, fm.LastTweetID)
+	newestOK := newestSuccessfulID(posts, succeeded, watermarkOf(&tc.feedVarsLock, fm))
+	// A forward page that does not reach the previous watermark must
+	// not move it: committing its newest ID (300 over watermark 100,
+	// page 251-300) would skip 101-250 forever. Only commit when the
+	// page's oldest post is at/below the old watermark (coverage).
+	if params.Forward && len(posts) > 0 {
+		oldWM := watermarkOf(&tc.feedVarsLock, fm)
+		if oldWM != "" && compareTweetIDs(oldestPostID(posts), oldWM) > 0 {
+			newestOK = oldWM
+		}
+	}
 	bottomCursor := page.BottomCursor
 	complete := func() {
 		changed := false
