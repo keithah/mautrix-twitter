@@ -383,4 +383,3 @@ func (tc *TwitterClient) feedChatInfo(portal *bridgev2.Portal) *bridgev2.ChatInf
 		UserLocal: &bridgev2.UserLocalPortalInfo{},
 	}
 }
-
