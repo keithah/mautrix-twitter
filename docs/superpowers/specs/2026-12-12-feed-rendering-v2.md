@@ -32,7 +32,8 @@ Note honestly in the PR: case (2)'s stored-content lookup needs author+text from
 
 Per message, on the first text part (quoted-media parts detached/re-appended as today):
 
-1. **Header line first**: Body and HTML header = `Name @handle · 2006-01-02 3:04 PM` in the bridge-local timezone (container TZ), 12-hour clock. HTML wraps name/handle in profile links. One format function, tested. (Superseded during implementation: UTC 24h → local 12h per Keith.)
+1. ~~**Header line first**~~ — **removed 2026-12-13 per Keith**: Beeper already shows sender name/handle + timestamp above every bubble; the in-body `Name @handle · time` line only duplicated them. Messages open with the post text (parent quote above it when unresolved); `(profile) (link)` last line remains.
+
    - Name resolution: `Author.Name` → `@ScreenName` → AuthorID (same chain as `quotedAuthorName`/`reposterDisplayName`; factor one helper `feedAuthorLabel(post) (name, handle)`).
    - For reposts the header shows the ORIGINAL author (sender identity today); the reposter remains in the `Forwarded by` line.
    - Media-only posts: header still rendered (text part may be the media caption part).

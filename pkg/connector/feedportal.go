@@ -393,45 +393,6 @@ func (tc *TwitterClient) resolveProfileURL(post *feed.Post) string {
 	return ""
 }
 
-// feedHeaderLines renders the first-line header for a feed message:
-// plain-text and HTML forms. Time is omitted (no dangling separator)
-// when the post carries no timestamp.
-func (tc *TwitterClient) feedHeaderLines(post *feed.Post) (string, string) {
-	name, handle := feedAuthorLabelLookup(post, tc.cachedAuthorLabel)
-	eff := post.EffectiveAuthor()
-	profileURL := tc.resolveProfileURL(post)
-	when := ""
-	if !eff.CreatedAt.IsZero() {
-		// Local time, 12-hour clock (Keith's preference), e.g.
-		// "2026-12-13 4:57 PM". The bridge runs in a container;
-		// time.Local follows the TZ env (config sets no override).
-		when = eff.CreatedAt.In(time.Local).Format("2006-01-02 3:04 PM")
-	}
-	body := name
-	if handle != "" && name != "@"+handle {
-		body += " @" + handle
-	}
-	if when != "" {
-		body += " · " + when
-	}
-	var htmlLine string
-	if profileURL != "" {
-		htmlLine = `<a href="` + profileURL + `">` + escapeFeedHTML(name) + `</a>`
-		if handle != "" && name != "@"+handle {
-			htmlLine += ` <a href="` + profileURL + `">@` + escapeFeedHTML(handle) + `</a>`
-		}
-	} else {
-		htmlLine = escapeFeedHTML(name)
-		if handle != "" && name != "@"+handle {
-			htmlLine += " @" + escapeFeedHTML(handle)
-		}
-	}
-	if when != "" {
-		htmlLine += " · " + when
-	}
-	return body, htmlLine
-}
-
 // parentQuoteLines renders the "post this replies to" block for a
 // reply whose parent is not threaded in this room. parent may be
 // nil (payload withheld the body): the fallback still links to the
@@ -559,16 +520,17 @@ func (tc *TwitterClient) convertFeedPostInBatch(ctx context.Context, portal *bri
 		quotedParts = converted.Parts[len(converted.Parts)-quotedMediaCount:]
 		converted.Parts = converted.Parts[:len(converted.Parts)-quotedMediaCount]
 	}
-	// v2 decorations on the first text part: parent quote (when the
-	// reply is not threaded in-room) goes ABOVE the text; the
-	// header line goes above everything.
+	// Parent quote on the first text part (when the reply is not
+	// threaded in-room) goes ABOVE the text. No author header line:
+	// Beeper already shows sender name/handle + timestamp above
+	// every bubble, so an in-body header only duplicated them
+	// (Keith, 2026-12-13: "lets get rid of this line entirely").
 	parent := tc.feedParentPostFor(post, batch)
 	for _, part := range converted.Parts {
 		c := part.Content
 		if c == nil || (c.Body == "" && !c.MsgType.IsMedia()) {
 			continue
 		}
-		bodyHeader, htmlHeader := tc.feedHeaderLines(post)
 		if !threaded && post.ReplyToID != "" {
 			if bodyBlock, htmlBlock, ok := parentQuoteLines(parent, post.ReplyToID, tc.cachedAuthorLabel); ok {
 				c.Body = bodyBlock + "\n" + c.Body
@@ -577,14 +539,6 @@ func (tc *TwitterClient) convertFeedPostInBatch(ctx context.Context, portal *bri
 					c.FormattedBody = htmlBlock + c.FormattedBody
 				}
 			}
-		}
-		c.Body = bodyHeader + "\n" + c.Body
-		if c.FormattedBody != "" {
-			c.Format = event.FormatHTML
-			c.FormattedBody = htmlHeader + "<br>" + c.FormattedBody
-		} else if c.MsgType.IsText() {
-			c.Format = event.FormatHTML
-			c.FormattedBody = htmlHeader + "<br>" + event.TextToHTML(c.Body)
 		}
 		break
 	}

@@ -56,35 +56,6 @@ func TestFeedAuthorLabel(t *testing.T) {
 	}
 }
 
-func TestFeedHeaderLines(t *testing.T) {
-	ts := time.Date(2026, 12, 10, 10, 17, 0, 0, time.UTC)
-	p := v2Post("1", "42", "alexk", "Alex Kontorovich", "hi", ts)
-	body, htmlLine := (&TwitterClient{}).feedHeaderLines(p)
-	if !strings.HasPrefix(body, "Alex Kontorovich @alexk · ") {
-		t.Fatalf("body header = %q", body)
-	}
-	if !strings.Contains(body, "2026-12-10") {
-		t.Fatalf("body header lacks date: %q", body)
-	}
-	wantHTML := `<a href="https://x.com/alexk">Alex Kontorovich</a> <a href="https://x.com/alexk">@alexk</a>`
-	if !strings.HasPrefix(htmlLine, wantHTML) {
-		t.Fatalf("html header = %q, want prefix %q", htmlLine, wantHTML)
-	}
-	// HTML escaping of a hostile name.
-	p.Author.Name = "<b>Evil</b>"
-	_, htmlLine = (&TwitterClient{}).feedHeaderLines(p)
-	if strings.Contains(htmlLine, "<b>Evil</b>") {
-		t.Fatalf("name not escaped: %q", htmlLine)
-	}
-	// Zero time: no dangling separator.
-	p.CreatedAt = time.Time{}
-	body, htmlLine = (&TwitterClient{}).feedHeaderLines(p)
-	if strings.Contains(body, "·") && strings.HasSuffix(body, "· ") {
-		t.Fatalf("dangling separator: %q", body)
-	}
-	_ = htmlLine
-}
-
 func TestParentQuoteLines(t *testing.T) {
 	ts := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
 	parent := v2Post("100", "55", "carol", "Carol Quoted", "the parent text\nsecond line", ts)
@@ -249,26 +220,6 @@ func TestFeedChatInfoIncludesCachedAuthorMembers(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("cached author 42 must be listed as a feed room member")
-	}
-}
-
-func TestFeedHeaderUsesLocal12hTime(t *testing.T) {
-	// 00:57 UTC = 4:57 PM previous day in America/Los_Angeles (UTC-8
-	// in December). The expected string is written out literally —
-	// deriving it with the same Format call as the code would make
-	// the test tautological.
-	ts := time.Date(2026, 12, 13, 0, 57, 0, 0, time.UTC)
-	p := v2Post("1", "42", "alexk", "Alex Kontorovich", "hi", ts)
-	body, _ := (&TwitterClient{}).feedHeaderLines(p)
-	want := "2026-12-12 4:57 PM" // only valid when TZ=America/Los_Angeles
-	if time.Local.String() != "America/Los_Angeles" {
-		t.Skip("literal expectation requires TZ=America/Los_Angeles (container TZ)")
-	}
-	if !strings.Contains(body, "· "+want) {
-		t.Fatalf("header %q does not contain local 12h time %q", body, want)
-	}
-	if strings.Contains(body, "00:57") && ts.In(time.Local).Hour() != 0 {
-		t.Fatalf("header still in UTC 24h: %q", body)
 	}
 }
 
