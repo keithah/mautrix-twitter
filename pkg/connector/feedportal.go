@@ -87,6 +87,18 @@ func (tc *TwitterClient) ensureFeedPortal(ctx context.Context, key networkid.Por
 			return nil, fmt.Errorf("create feed room: %w", err)
 		}
 	}
+	// Best-effort: put the feed room in the login's personal filtering
+	// space, like DM portals created via the resync path.
+	if portal.MXID != "" && !portal.InSpace {
+		userPortal := &database.UserPortal{
+			UserMXID: tc.userLogin.UserMXID,
+			LoginID:  tc.userLogin.ID,
+			Portal:   portal.PortalKey,
+		}
+		if aerr := tc.userLogin.AddPortalToSpace(ctx, portal, userPortal); aerr != nil {
+			zerolog.Ctx(ctx).Warn().Err(aerr).Msg("Failed to add feed portal to space")
+		}
+	}
 	return portal, nil
 }
 
