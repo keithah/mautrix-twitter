@@ -88,6 +88,11 @@ type FeedPortalMetadata struct {
 	// of starting at the head. Cleared when the gap is covered.
 	PendingCursor string `json:"pending_cursor,omitempty"`
 	PendingStopBefore string `json:"pending_stop_before,omitempty"`
+	// BreakoutCheckpoint is this portal's own delivery boundary for
+	// home-gap posts: home delivery succeeding must never mark a
+	// breakout's missed copy complete. Set while breakout delivery is
+	// skipped/failed for a gap; cleared once breakouts catch up.
+	BreakoutCheckpoint string `json:"breakout_checkpoint,omitempty"`
 	// LastError records the most recent poll/fetch failure for `feed status`.
 	LastError string `json:"last_error,omitempty"`
 }

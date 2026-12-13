@@ -49,11 +49,11 @@ func TestFilterBlocksRepostOfBlockedAuthor(t *testing.T) {
 // Keywords must match the displayed (original) text of a repost, not just
 // the outer RT preview text.
 func TestFilterKeywordMatchesRepostOriginalText(t *testing.T) {
-	orig := cr2Post("200", "42", "alice", "big product launch today")
+	orig := cr2Post("200", "42", "alice", "big product launch today (also zebrafishword beyond any preview truncation)")
 	share := cr2Post("300", "77", "bob", "RT @alice: big product launch\u2026")
 	share.IsRepost = true
 	share.RepostOf = orig
-	v := &Variables{BlockedKeywords: []string{"launch"}}
+	v := &Variables{BlockedKeywords: []string{"launch", "zebrafishword"}}
 	if got := v.Filter([]*Post{share}); len(got) != 0 {
 		t.Fatalf("repost with keyword in original kept: %+v", got)
 	}

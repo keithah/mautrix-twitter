@@ -59,6 +59,36 @@ func feedMessageID(portalID string, tweetID string) networkid.MessageID {
 
 // feedThreadRootID resolves a conversation root tweet ID to the message ID
 // it has in this portal (bare ID for a root post in home, scoped otherwise).
+// threadRootResolvable reports whether a conversation root tweet will
+// exist as a message in this portal: always true for home (bare-ID
+// identity), otherwise only when the root is already stored here or
+// is part of the current conversion batch.
+func (tc *TwitterClient) threadRootResolvable(ctx context.Context, portal *bridgev2.Portal, rootID string, batch map[string]networkid.MessageID) bool {
+	if string(portal.PortalKey.ID) == feedPortalPrefixHome {
+		return true
+	}
+	if batch != nil {
+		if _, ok := batch[rootID]; ok {
+			return true
+		}
+	}
+	local := feedMessageID(string(portal.PortalKey.ID), rootID)
+	msg, err := tc.connector.br.DB.Message.GetFirstPartByID(ctx, portal.Receiver, local)
+	return err == nil && msg != nil
+}
+
+// threadRootResolvable is the pure core used by tests: home always
+// resolves; breakouts resolve only via batch or stored presence.
+func threadRootResolvable(portalID, rootID string, batch map[string]bool, stored bool) bool {
+	if portalID == feedPortalPrefixHome || portalID == "" {
+		return true
+	}
+	if batch != nil && batch[rootID] {
+		return true
+	}
+	return stored
+}
+
 func feedThreadRootID(portalID, rootID, _ string) networkid.MessageID {
 	return feedMessageID(portalID, rootID)
 }
@@ -281,10 +311,17 @@ func (tc *TwitterClient) convertFeedPostInBatch(ctx context.Context, portal *bri
 	// root itself) thread under the conversation root, so Beeper shows
 	// the continuation in a thread pane instead of a lone fragment.
 	// ThreadRoot uses the same per-portal identity as the root's own
-	// message ID in this room.
+	// message ID in this room -- but ONLY when that root actually
+	// resolves here (stored in this portal or converted in this batch).
+	// A breakout reply to another author's post has no local root;
+	// setting a dangling scoped root would fabricate a thread parent
+	// that will never exist in this room. Leave it unthreaded (the
+	// normal reply relation above still applies).
 	if post.InThreadModule && post.ConversationID != "" && post.ConversationID != post.ID {
-		root := feedThreadRootID(string(portal.PortalKey.ID), post.ConversationID, "")
-		converted.ThreadRoot = &root
+		if tc.threadRootResolvable(ctx, portal, post.ConversationID, batch) {
+			root := feedThreadRootID(string(portal.PortalKey.ID), post.ConversationID, "")
+			converted.ThreadRoot = &root
+		}
 	}
 	// Append "(profile) (link)" as the last line on the first part that
 	// carries text (caption parts included): visible text stays short,
@@ -421,10 +458,17 @@ func (tc *TwitterClient) feedFetchMessages(ctx context.Context, params bridgev2.
 	bottomCursor := page.BottomCursor
 	complete := func() {
 		changed := false
-		if newestOK != fm.LastTweetID {
+		// Compare at commit time under the vars lock (same lock the
+		// setter uses; the live poll advances LastTweetID without it,
+		// but portal.Save serializes on the DB and the guard below
+		// prevents an older completion from rolling the watermark
+		// back below what live polling already reached).
+		tc.feedVarsLock.Lock()
+		if newestOK != fm.LastTweetID && compareTweetIDs(newestOK, fm.LastTweetID) > 0 {
 			fm.LastTweetID = newestOK
 			changed = true
 		}
+		tc.feedVarsLock.Unlock()
 		if bottomCursor != "" && bottomCursor != fm.LastBottomCursor {
 			fm.LastBottomCursor = bottomCursor
 			changed = true

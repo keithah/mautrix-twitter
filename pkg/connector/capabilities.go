@@ -223,6 +223,7 @@ func initCaps() {
 	// the bridge (bot + ghosts) owns membership. Threads are supported
 	// so TimelineTimelineModule bundles group under their X root.
 	feedCaps = ptr.Clone(groupCaps)
+	feedCaps.Reaction = event.CapLevelRejected
 	feedCaps.ID += "+feed"
 	feedCaps.Thread = event.CapLevelFullySupported
 	feedCaps.MessageRequest = nil

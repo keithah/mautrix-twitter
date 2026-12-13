@@ -33,9 +33,9 @@ func TestCollectPollPagesSortsOldestFirst(t *testing.T) {
 		"B1": {Posts: cr2Range(301, 400), BottomCursor: "B2"},
 	}
 	fetch := func(cursor string) (*feed.Page, error) { return pages[cursor], nil }
-	got, _, err := collectPollPages(fetch, "350", 3)
-	if err != nil {
-		t.Fatal(err)
+	got, _, reason := collectPollPages(fetch, "350", 3)
+	if reason != stopCaughtUp {
+		t.Fatalf("reason = %v, want caught-up", reason)
 	}
 	if len(got) != 200 {
 		t.Fatalf("collected %d, want 200", len(got))
@@ -59,9 +59,9 @@ func TestCollectPollPagesFollowsCursorOnEmptyPage(t *testing.T) {
 		"B2": {Posts: cr2Range(401, 450), BottomCursor: "B3"},
 	}
 	fetch := func(cursor string) (*feed.Page, error) { return pages[cursor], nil }
-	got, bottom, err := collectPollPages(fetch, "420", 5)
-	if err != nil {
-		t.Fatal(err)
+	got, bottom, reason := collectPollPages(fetch, "420", 5)
+	if reason != stopCaughtUp {
+		t.Fatalf("reason = %v, want caught-up", reason)
 	}
 	if len(got) != 100 {
 		t.Fatalf("collected %d, want 100 (pages 1+3)", len(got))

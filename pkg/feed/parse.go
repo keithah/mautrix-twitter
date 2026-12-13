@@ -149,6 +149,14 @@ func parseTweetResult(res gjson.Result) *Post {
 	if !res.Exists() {
 		return nil
 	}
+	// TweetWithVisibilityResults wraps the real tweet under `tweet`
+	// (e.g. followers-only posts). Unwrap before any field reads;
+	// a tombstone inside the wrapper is still rejected below.
+	if res.Get("__typename").String() == "TweetWithVisibilityResults" {
+		if inner := res.Get("tweet"); inner.Exists() {
+			res = inner
+		}
+	}
 	if res.Get("__typename").String() == "TweetTombstone" {
 		return nil
 	}
@@ -209,6 +217,16 @@ func parseTweetResult(res gjson.Result) *Post {
 			for i := range legacyEnt.Media {
 				post.Media = append(post.Media, &legacyEnt.Media[i])
 			}
+		}
+	}
+	// Extended entities carry the FULL attachment list (multi-photo,
+	// video); legacy entities.media may hold only one preview item.
+	// Prefer extended whenever it exists, over whichever source won
+	// above (including the note-fallback path).
+	if ext := parseEntities(legacy.Get("extended_entities")); ext != nil && len(ext.Media) > 0 {
+		post.Media = make([]*types.AttachmentInfo, 0, len(ext.Media))
+		for i := range ext.Media {
+			post.Media = append(post.Media, &ext.Media[i])
 		}
 	}
 	if rp := res.Get("core.user_results.result.relationship_perspectives.following"); rp.Exists() && rp.Type == gjson.True {

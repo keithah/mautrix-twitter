@@ -191,8 +191,32 @@ func (v *Variables) Filter(posts []*Post) []*Post {
 // SortByTime sorts posts oldest-first (required by FetchMessagesResponse).
 func SortByTime(posts []*Post) {
 	sort.SliceStable(posts, func(i, j int) bool {
-		return posts[i].CreatedAt.Before(posts[j].CreatedAt)
+		if !posts[i].CreatedAt.Equal(posts[j].CreatedAt) {
+			return posts[i].CreatedAt.Before(posts[j].CreatedAt)
+		}
+		// Equal timestamps (same-second posts): ascending tweet ID
+		// keeps delivery order consistent with the ID watermark, so
+		// a same-second batch can't strand its lower IDs behind it.
+		return compareSnowflakeIDs(posts[i].ID, posts[j].ID) < 0
 	})
+}
+
+// compareSnowflakeIDs orders numeric tweet IDs by (length, lex),
+// which equals numeric order for same-era decimal IDs.
+func compareSnowflakeIDs(a, b string) int {
+	if len(a) != len(b) {
+		if len(a) < len(b) {
+			return -1
+		}
+		return 1
+	}
+	if a < b {
+		return -1
+	}
+	if a > b {
+		return 1
+	}
+	return 0
 }
 
 // DedupAfter removes posts at-or-before the anchor id (by tweet id set),

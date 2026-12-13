@@ -95,9 +95,9 @@ func TestCollectPollPagesStopsAtWatermark(t *testing.T) {
 		}
 		return p, nil
 	}
-	got, bottom, err := collectPollPages(fetch, "350", 3)
-	if err != nil {
-		t.Fatal(err)
+	got, bottom, reason := collectPollPages(fetch, "350", 3)
+	if reason != stopCaughtUp {
+		t.Fatalf("reason = %v, want caught-up", reason)
 	}
 	if len(got) != 200 {
 		t.Fatalf("collected %d posts, want 200 (two pages)", len(got))
@@ -111,10 +111,15 @@ func TestCollectPollPagesStopsWhenCaughtUpFirstPage(t *testing.T) {
 	pages := map[string]*feed.Page{
 		"": {Posts: crRange(401, 500), BottomCursor: "B1"},
 	}
-	fetch := func(cursor string) (*feed.Page, error) { return pages[cursor], nil }
-	got, bottom, err := collectPollPages(fetch, "450", 3)
-	if err != nil {
-		t.Fatal(err)
+	fetch := func(cursor string) (*feed.Page, error) {
+		if cursor != "" {
+			t.Fatalf("unexpected catch-up fetch at cursor %q (page already reached watermark)", cursor)
+		}
+		return pages[cursor], nil
+	}
+	got, bottom, reason := collectPollPages(fetch, "450", 3)
+	if reason != stopCaughtUp {
+		t.Fatalf("reason = %v, want caught-up (must not request B1)", reason)
 	}
 	if len(got) != 100 {
 		t.Fatalf("collected %d, want 100 (one page)", len(got))
