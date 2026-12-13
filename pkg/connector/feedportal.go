@@ -272,6 +272,23 @@ func (tc *TwitterClient) fetchTimelinePage(ctx context.Context, count int, curso
 	return feed.ParseTimelinePage(body)
 }
 
+// warmFeedAuthorCache backfills user records for every author ID
+// the timeline payload didn't embed a screen name for (outer,
+// repost-original, quoted). Conversion reads the cache via
+// screenNameForID / getDisplayNameForUser, so warming here keeps
+// headers and Forwarded-by lines from ever rendering raw UIDs
+// when X does answer the lookup. Best-effort: failures log and
+// the existing fallbacks apply (never blocks delivery).
+func (tc *TwitterClient) warmFeedAuthorCache(ctx context.Context, posts []*feed.Post) {
+	missing := feed.AuthorIDsNeedingResolution(posts)
+	if len(missing) == 0 {
+		return
+	}
+	if err := tc.ensureUsersInCacheByID(ctx, missing); err != nil {
+		zerolog.Ctx(ctx).Warn().Err(err).Int("count", len(missing)).Msg("Failed to backfill feed author profiles; headers may show IDs this poll")
+	}
+}
+
 // cacheFeedAuthors merges timeline authors into the connector user cache so
 // ghost profiles resolve through the existing GetUserInfo path.
 func (tc *TwitterClient) cacheFeedAuthors(posts []*feed.Post) {
@@ -336,7 +353,10 @@ func (tc *TwitterClient) resolveProfileURL(post *feed.Post) string {
 			return "https://x.com/" + rest[:i]
 		}
 	}
-	return "https://x.com/i/status/" + eff.ID
+	// Unresolvable: return "" so callers omit the profile link
+	// entirely. NEVER point (profile) at the post — Keith's rule:
+	// a profile button that opens the post is worse than none.
+	return ""
 }
 
 // feedHeaderLines renders the first-line header for a feed message:
@@ -357,10 +377,17 @@ func (tc *TwitterClient) feedHeaderLines(post *feed.Post) (string, string) {
 	if when != "" {
 		body += " · " + when
 	}
-	htmlName := `<a href="` + profileURL + `">` + escapeFeedHTML(name) + `</a>`
-	htmlLine := htmlName
-	if handle != "" && name != "@"+handle {
-		htmlLine += ` <a href="` + profileURL + `">@` + escapeFeedHTML(handle) + `</a>`
+	var htmlLine string
+	if profileURL != "" {
+		htmlLine = `<a href="` + profileURL + `">` + escapeFeedHTML(name) + `</a>`
+		if handle != "" && name != "@"+handle {
+			htmlLine += ` <a href="` + profileURL + `">@` + escapeFeedHTML(handle) + `</a>`
+		}
+	} else {
+		htmlLine = escapeFeedHTML(name)
+		if handle != "" && name != "@"+handle {
+			htmlLine += " @" + escapeFeedHTML(handle)
+		}
 	}
 	if when != "" {
 		htmlLine += " · " + when
@@ -526,7 +553,12 @@ func (tc *TwitterClient) convertFeedPostInBatch(ctx context.Context, portal *bri
 			continue
 		}
 		c.Body += "\n" + profileURL + " " + post.Permalink
-		htmlLine := "<a href=\"" + profileURL + "\">(profile)</a> <a href=\"" + post.Permalink + "\">(link)</a>"
+		var htmlLine string
+		if profileURL != "" {
+			htmlLine = "<a href=\"" + profileURL + "\">(profile)</a> <a href=\"" + post.Permalink + "\">(link)</a>"
+		} else {
+			htmlLine = "<a href=\"" + post.Permalink + "\">(link)</a>"
+		}
 		switch {
 		case c.FormattedBody != "":
 			// Rich HTML already rendered (mentions/links/forward notice):
@@ -726,6 +758,7 @@ func (tc *TwitterClient) feedFetchMessages(ctx context.Context, params bridgev2.
 		tc.noteFeedError(ctx, portal, err)
 		return nil, err
 	}
+	tc.warmFeedAuthorCache(ctx, page.Posts)
 	tc.cacheFeedAuthors(page.Posts)
 
 	vars := tc.feedVariables(portal)

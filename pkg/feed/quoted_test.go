@@ -91,3 +91,25 @@ func TestParseRetainsQuotedPost(t *testing.T) {
 	_ = types.User{}
 	_ = strings.Contains
 }
+
+func TestAuthorIDsNeedingResolution(t *testing.T) {
+	withHandle := &Post{ID: "1", AuthorID: "42",
+		Author: &types.User{IDStr: "42", ScreenName: "alice", Name: "Alice"}}
+	noHandle := &Post{ID: "2", AuthorID: "1876218211"} // embedded record absent
+	shareOfNoHandle := &Post{ID: "3", AuthorID: "77", IsRepost: true,
+		Author:   &types.User{IDStr: "77", ScreenName: "bob", Name: "Bob"},
+		RepostOf: &Post{ID: "4", AuthorID: "2414834689"}} // reposter HAS handle, original doesn't
+	quoteNoHandle := &Post{ID: "5", AuthorID: "42",
+		Author: &types.User{IDStr: "42", ScreenName: "alice", Name: "Alice"},
+		Quoted: &Post{ID: "6", AuthorID: "999"}}
+	got := AuthorIDsNeedingResolution([]*Post{withHandle, noHandle, shareOfNoHandle, quoteNoHandle, noHandle})
+	want := map[string]bool{"1876218211": true, "2414834689": true, "999": true}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want keys %v", got, want)
+	}
+	for _, id := range got {
+		if !want[id] {
+			t.Fatalf("unexpected id %q in %v", id, got)
+		}
+	}
+}

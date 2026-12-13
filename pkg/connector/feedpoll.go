@@ -645,6 +645,7 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 		}
 		cp.addUnsettled(postIDs(replayPosts)...)
 		if len(replayPosts) > 0 {
+			tc.warmFeedAuthorCache(ctx, replayPosts)
 			tc.cacheFeedAuthors(replayPosts)
 		}
 	}
@@ -673,6 +674,7 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 		tc.noteFeedError(ctx, home, fetchErr)
 	}
 	page := &feed.Page{Posts: posts, BottomCursor: bottomCursor}
+	tc.warmFeedAuthorCache(ctx, page.Posts)
 	tc.cacheFeedAuthors(page.Posts)
 
 	// Restart safety: a capped/errored scan must persist its
@@ -904,6 +906,7 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 				// Capped window: deliver the retry IDs found in it
 				// first (below), then continue only the unreached
 				// IDs from the bottom cursor.
+				tc.warmFeedAuthorCache(ctx, res.Posts)
 				tc.cacheFeedAuthors(res.Posts)
 				windowSettled := make(map[string]bool, len(res.Posts))
 				for _, post := range res.Posts {
@@ -1111,6 +1114,7 @@ afterHomeReplay:
 				if res.FetchErr != nil {
 					setLastError(&tc.feedVarsLock, feedMetaOf(home), res.FetchErr.Error())
 				}
+				tc.warmFeedAuthorCache(ctx, res.Posts)
 				tc.cacheFeedAuthors(res.Posts)
 				for _, post := range res.Posts {
 					if !postIDInRetryLocked(&tc.feedVarsLock, feedMetaOf(home), post.ID) {
@@ -1601,6 +1605,7 @@ func (tc *TwitterClient) resolveFeedAuthor(ctx context.Context, arg string) (aut
 	if ferr != nil {
 		return "", "", fmt.Errorf("could not resolve @%s (not in cache and timeline fetch failed: %v)", arg, ferr)
 	}
+	tc.warmFeedAuthorCache(ctx, page.Posts)
 	tc.cacheFeedAuthors(page.Posts)
 	for id, u := range feed.AuthorUsers(page.Posts) {
 		if u != nil && strings.EqualFold(u.ScreenName, arg) {

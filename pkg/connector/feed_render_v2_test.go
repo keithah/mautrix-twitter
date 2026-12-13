@@ -152,8 +152,8 @@ func TestResolveProfileURLNeverNumericID(t *testing.T) {
 	// numeric-ID path (x.com/<id> is a verified 404).
 	p.Author = nil
 	p.Permalink = "https://x.com/i/status/1"
-	if got := tc.resolveProfileURL(p); got != "https://x.com/i/status/1" {
-		t.Fatalf("got %q, want status fallback", got)
+	if got := tc.resolveProfileURL(p); got != "" {
+		t.Fatalf("got %q, want empty (omit link) — never the post URL", got)
 	}
 	p.Permalink = "https://x.com/realhandle/status/1"
 	if got := tc.resolveProfileURL(p); got != "https://x.com/realhandle" {
