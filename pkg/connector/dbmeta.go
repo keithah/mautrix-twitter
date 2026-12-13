@@ -70,6 +70,7 @@ type PortalMetadata struct {
 // FeedPortalMetadata is stored on feed portals: room variables plus poll
 // state. Kept separate from DM fields so feed portals never look like
 // XChat conversations.
+
 // seenAuthorCap bounds per-room seen-author tracking (most recent
 // wins). Feed rooms converge toward a few hundred active authors;
 // the member list stays partial regardless, so pruning only trims

@@ -177,20 +177,6 @@ func collectPollPages(fetch pollPageFetcher, watermark string, maxPages int, sta
 	return collectResult{Posts: posts, BottomCursor: bottom, OriginCursor: origin, PageOrigins: pageOrigins, Reason: reason, FetchErr: fetchErr}
 }
 
-// pageReachesWatermark reports whether posts contain any post at or
-// below watermark (caught up: older posts were already delivered).
-func pageReachesWatermark(posts []*feed.Post, watermark string) bool {
-	if watermark == "" {
-		return true
-	}
-	for _, p := range posts {
-		if p != nil && compareTweetIDs(p.ID, watermark) <= 0 {
-			return true
-		}
-	}
-	return false
-}
-
 // collectPollPagesFrom is collectPollPages with an explicit start
 // cursor (resume) — see collectPollPages.
 func collectPollPagesFrom(fetch pollPageFetcher, startCursor, watermark string, maxPages int) collectResult {
@@ -704,8 +690,9 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 	// same set moments later) so the post-warm member sync below
 	// already lists them with UserInfo this cycle.
 	if fmHome := feedMetaOf(home); fmHome != nil {
+		homeVars := tc.feedVariables(home)
 		withFeedVarsLock(&tc.feedVarsLock, func() {
-			for _, p := range page.Posts {
+			for _, p := range homeVars.Filter(page.Posts) {
 				if ea := p.EffectiveAuthor().AuthorID; ea != "" {
 					recordSeenAuthorLocked(fmHome, ea)
 				}
@@ -734,10 +721,12 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 			// no-op), never from below undelivered posts. The tail
 			// save below advances PendingCursor to the bottom only
 			// after this poll's delivery + retry recording.
-			fmPre.PendingCursor = scan.OriginCursor
-			fmPre.PendingStopBefore = stopBefore
-			fmPre.PendingActive = true
-			withFeedVarsLock(&tc.feedVarsLock, func() { _ = home.Save(ctx) })
+			withFeedVarsLock(&tc.feedVarsLock, func() {
+				fmPre.PendingCursor = scan.OriginCursor
+				fmPre.PendingStopBefore = stopBefore
+				fmPre.PendingActive = true
+				_ = home.Save(ctx)
+			})
 		}
 	}
 
@@ -1453,17 +1442,15 @@ func fmIsRetry(portal *bridgev2.Portal, postID string) bool {
 	return postIDInRetry(feedMetaOf(portal), postID)
 }
 
-func feedPostTime(id string, p *feed.Post) time.Time { return p.CreatedAt }
-
-func compareTweetIDs(a, b string) int {
-	return strings.Compare(padTweetID(a), padTweetID(b))
-}
-
 func padTweetID(id string) string {
 	if len(id) >= 20 {
 		return id
 	}
 	return strings.Repeat("0", 20-len(id)) + id
+}
+
+func compareTweetIDs(a, b string) int {
+	return strings.Compare(padTweetID(a), padTweetID(b))
 }
 
 // --- Management commands -------------------------------------------------

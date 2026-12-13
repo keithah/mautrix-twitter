@@ -322,3 +322,47 @@ func TestSeenAuthorsScoping(t *testing.T) {
 		}
 	}
 }
+
+// TestRecordSeenAuthorLocked pins move-to-front + cap behavior.
+func TestRecordSeenAuthorLocked(t *testing.T) {
+	fm := &FeedPortalMetadata{}
+	recordSeenAuthorLocked(fm, "a")
+	recordSeenAuthorLocked(fm, "b")
+	recordSeenAuthorLocked(fm, "a") // move to front, no dup
+	if len(fm.SeenAuthors) != 2 || fm.SeenAuthors[0] != "a" || fm.SeenAuthors[1] != "b" {
+		t.Fatalf("seen = %v, want [a b]", fm.SeenAuthors)
+	}
+	for i := 0; i < seenAuthorCap+10; i++ {
+		recordSeenAuthorLocked(fm, "x")
+	}
+	if len(fm.SeenAuthors) > seenAuthorCap {
+		t.Fatalf("seen len %d exceeds cap %d", len(fm.SeenAuthors), seenAuthorCap)
+	}
+	recordSeenAuthorLocked(fm, "")
+	if len(fm.SeenAuthors) == 0 || fm.SeenAuthors[0] == "" {
+		t.Fatal("empty ID must be ignored")
+	}
+}
+
+// TestSeenAuthorsScopingEmpty pins #20: with no seen authors and
+// no login owner, the roster is empty (not an error, never full).
+func TestSeenAuthorsScopingEmpty(t *testing.T) {
+	conn := &TwitterConnector{}
+	conn.Config.DisplaynameTemplate = "{{ .DisplayName }} (Twitter)"
+	if err := conn.Config.PostProcess(); err != nil {
+		t.Fatal(err)
+	}
+	tc := &TwitterClient{connector: conn, userCache: map[string]*types.User{
+		"42": {IDStr: "42", ScreenName: "alexk", Name: "Alex Kontorovich"},
+	}}
+	info := tc.feedChatInfo(&bridgev2.Portal{Portal: &database.Portal{Metadata: &PortalMetadata{Feed: &FeedPortalMetadata{Kind: "home"}}}})
+	if info == nil || info.Members == nil {
+		t.Fatal("members must be non-nil")
+	}
+	if info.Members.IsFull {
+		t.Fatal("roster must stay partial")
+	}
+	if len(info.Members.MemberMap) != 0 {
+		t.Fatalf("empty seen set must list nobody, got %d", len(info.Members.MemberMap))
+	}
+}

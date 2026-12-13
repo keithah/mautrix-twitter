@@ -21,12 +21,6 @@ import (
 // tweetDateLayout is X's legacy `created_at` format in GraphQL tweet results.
 const tweetDateLayout = "Mon Jan 02 15:04:05 -0700 2006"
 
-// TimelineFetcher abstracts the session-backed GraphQL call so the feed
-// package stays testable without a live X session.
-type TimelineFetcher interface {
-	FetchHomeLatestPage(queryID string, count int, cursor string) ([]byte, error)
-}
-
 // ParseTimelinePage parses a raw HomeLatestTimeline response body.
 //
 // Promoted entries are dropped here (hard no-ads invariant) and never

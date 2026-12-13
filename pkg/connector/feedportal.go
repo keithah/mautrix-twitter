@@ -570,7 +570,12 @@ func (tc *TwitterClient) convertFeedPostInBatch(ctx context.Context, portal *bri
 	if q := post.QuotedPost(); q != nil {
 		eff := q.EffectiveAuthor()
 		name := quotedAuthorNameLookup(eff, tc.cachedAuthorLabel)
-		if c := firstTextPart(converted.Parts); c != nil {
+		// Only append to a text part: on a media-only outer post the
+		// first text-bearing part is the media caption, and the
+		// quote would masquerade as that image's caption. The
+		// quoted media parts (appended below) carry their own
+		// context line instead.
+		if c := firstTextPart(converted.Parts); c != nil && c.MsgType == event.MsgText {
 			c.Body += "\n> " + strings.ReplaceAll(eff.Text, "\n", "\n> ") + "\nQuoted from " + name
 			if c.FormattedBody != "" {
 				c.Format = event.FormatHTML
@@ -1020,7 +1025,16 @@ func (tc *TwitterClient) feedChatInfo(portal *bridgev2.Portal) *bridgev2.ChatInf
 		// in place (recordSeenAuthorLocked) while holding it.
 		withFeedVarsLock(&tc.feedVarsLock, func() { seen = append([]string(nil), fm.SeenAuthors...) })
 	}
+	blocked := map[string]bool{}
+	if v := tc.feedVariables(portal); v != nil {
+		for _, id := range v.BlockedUsers {
+			blocked[id] = true
+		}
+	}
 	for _, authorID := range seen {
+		if blocked[authorID] {
+			continue // blocked authors never join the roster
+		}
 		u := tc.cachedUser(authorID)
 		if u == nil || !hasXChatUserDisplayInfo(u) {
 			continue
@@ -1040,7 +1054,7 @@ func (tc *TwitterClient) feedChatInfo(portal *bridgev2.Portal) *bridgev2.ChatInf
 		MessageRequest: ptr.Ptr(false),
 		Members: &bridgev2.ChatMemberList{
 			IsFull:           false,
-			TotalMemberCount: 1,
+			TotalMemberCount: len(members),
 			MemberMap:        members,
 		},
 		UserLocal: &bridgev2.UserLocalPortalInfo{},

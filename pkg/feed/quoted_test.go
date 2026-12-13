@@ -11,7 +11,6 @@
 package feed
 
 import (
-	"strings"
 	"testing"
 
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/data/types"
@@ -88,8 +87,6 @@ func TestParseRetainsQuotedPost(t *testing.T) {
 	if len(msg.Attachments) != 1 || msg.Attachments[0].Photo == nil {
 		t.Fatalf("attachments = %+v, want 1 photo", msg.Attachments)
 	}
-	_ = types.User{}
-	_ = strings.Contains
 }
 
 func TestAuthorIDsNeedingResolution(t *testing.T) {
@@ -111,5 +108,22 @@ func TestAuthorIDsNeedingResolution(t *testing.T) {
 		if !want[id] {
 			t.Fatalf("unexpected id %q in %v", id, got)
 		}
+	}
+}
+
+// TestAuthorIDsNeedingResolutionHandleOnly pins RevEngine round-4
+// #15: handle-only records (screen name, no display name) still
+// need warming so the cache merge can supply the name.
+func TestAuthorIDsNeedingResolutionHandleOnly(t *testing.T) {
+	p := &Post{ID: "1", AuthorID: "42",
+		Author: &types.User{IDStr: "42", ScreenName: "alice"}}
+	got := AuthorIDsNeedingResolution([]*Post{p})
+	if len(got) != 1 || got[0] != "42" {
+		t.Fatalf("handle-only author must need resolution, got %v", got)
+	}
+	full := &Post{ID: "2", AuthorID: "43",
+		Author: &types.User{IDStr: "43", ScreenName: "bob", Name: "Bob"}}
+	if got := AuthorIDsNeedingResolution([]*Post{full}); len(got) != 0 {
+		t.Fatalf("full record must not need resolution, got %v", got)
 	}
 }
