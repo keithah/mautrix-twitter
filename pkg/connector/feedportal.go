@@ -532,7 +532,18 @@ func (tc *TwitterClient) convertFeedPostInBatch(ctx context.Context, portal *bri
 	// normal reply relation above still applies).
 	threaded := false
 	if rootID := threadRootFor(post); rootID != "" {
-		if tc.threadRootResolvable(ctx, portal, rootID, batch) && threadRootDecision(post.InThreadModule, post.ConversationID, post.ID, post.ReplyToID, true) {
+		resolvable := tc.threadRootResolvable(ctx, portal, rootID, batch)
+		decision := threadRootDecision(post.InThreadModule, post.ConversationID, post.ID, post.ReplyToID, true)
+		// Diagnostic (Keith: "IG threads, X doesn't"): log every
+		// reply's thread gate outcome so one poll cycle shows which
+		// condition fails. Remove once threading is verified live.
+		zerolog.Ctx(ctx).Debug().
+			Str("tweet_id", post.ID).Str("root_id", rootID).
+			Bool("in_module", post.InThreadModule).
+			Bool("resolvable", resolvable).Bool("decision", decision).
+			Bool("in_batch", batch != nil && func() bool { _, ok := batch[rootID]; return ok }()).
+			Msg("Feed thread gate")
+		if resolvable && decision {
 			root := feedThreadRootID(string(portal.PortalKey.ID), rootID, "")
 			converted.ThreadRoot = &root
 			threaded = true
