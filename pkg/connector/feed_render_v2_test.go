@@ -16,6 +16,8 @@ import (
 
 	"go.mau.fi/mautrix-twitter/pkg/feed"
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/data/types"
+	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/database"
 )
 
 func v2Post(id, authorID, screen, name, text string, ts time.Time) *feed.Post {
@@ -85,7 +87,7 @@ func TestFeedHeaderLines(t *testing.T) {
 func TestParentQuoteLines(t *testing.T) {
 	ts := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
 	parent := v2Post("100", "55", "carol", "Carol Quoted", "the parent text\nsecond line", ts)
-	bodyBlock, htmlBlock, ok := parentQuoteLines(parent, "100")
+	bodyBlock, htmlBlock, ok := parentQuoteLines(parent, "100", nil)
 	if !ok {
 		t.Fatal("parent present must render")
 	}
@@ -99,7 +101,7 @@ func TestParentQuoteLines(t *testing.T) {
 		t.Fatalf("html block = %q", htmlBlock)
 	}
 	// Absent parent: fallback line with i/status link.
-	bodyBlock, htmlBlock, ok = parentQuoteLines(nil, "100")
+	bodyBlock, htmlBlock, ok = parentQuoteLines(nil, "100", nil)
 	if !ok {
 		t.Fatal("fallback must render")
 	}
@@ -110,7 +112,7 @@ func TestParentQuoteLines(t *testing.T) {
 		t.Fatalf("fallback html lacks link: %q", htmlBlock)
 	}
 	// Empty parent ID: nothing.
-	if _, _, ok := parentQuoteLines(parent, ""); ok {
+	if _, _, ok := parentQuoteLines(parent, "", nil); ok {
 		t.Fatal("empty parent ID must not render")
 	}
 }
@@ -163,5 +165,88 @@ func TestResolveProfileURLNeverNumericID(t *testing.T) {
 		if u == "https://x.com/16347964" {
 			t.Fatal("numeric-ID profile URL must never render")
 		}
+	}
+}
+
+func TestFeedAuthorLabelCacheFallback(t *testing.T) {
+	ts := time.Date(2026, 12, 10, 10, 17, 0, 0, time.UTC)
+	// Embedded record absent; cache knows the author. Label must
+	// resolve from cache — never the raw numeric ID.
+	p := v2Post("1", "1876218211", "", "", "hi", ts)
+	p.Author = nil
+	lookup := func(id string) (string, string) {
+		if id == "1876218211" {
+			return "The Inventory", "ItsTheInventory"
+		}
+		return "", ""
+	}
+	name, handle := feedAuthorLabelLookup(p, lookup)
+	if name != "The Inventory" || handle != "ItsTheInventory" {
+		t.Fatalf("cache label = %q/@%q, want The Inventory/@ItsTheInventory", name, handle)
+	}
+	// Embedded handle present, name absent: cache fills the name.
+	p.Author = &types.User{IDStr: "1876218211", ScreenName: "ItsTheInventory"}
+	name, handle = feedAuthorLabelLookup(p, lookup)
+	if name != "The Inventory" || handle != "ItsTheInventory" {
+		t.Fatalf("merged label = %q/@%q", name, handle)
+	}
+	// Cache empty everywhere: numeric fallback remains (honest last resort).
+	name, handle = feedAuthorLabelLookup(p, func(string) (string, string) { return "", "" })
+	if name != "@ItsTheInventory" || handle != "ItsTheInventory" {
+		t.Fatalf("label = %q/@%q", name, handle)
+	}
+}
+
+func TestQuotedAuthorNameCacheFallback(t *testing.T) {
+	p := &feed.Post{ID: "9", AuthorID: "2414834689"} // no embedded record
+	got := quotedAuthorNameLookup(p, func(id string) (string, string) {
+		return "Some Sharer", "sharer"
+	})
+	if got != "Some Sharer" {
+		t.Fatalf("quoted author = %q, want cache name", got)
+	}
+	got = quotedAuthorNameLookup(p, func(string) (string, string) { return "", "" })
+	if got != "2414834689" {
+		t.Fatalf("quoted author = %q, want numeric last resort", got)
+	}
+}
+
+func TestFeedChatInfoIncludesCachedAuthorMembers(t *testing.T) {
+	conn := &TwitterConnector{}
+	conn.Config.DisplaynameTemplate = "{{ .DisplayName }} (Twitter)"
+	if err := conn.Config.PostProcess(); err != nil {
+		t.Fatal(err)
+	}
+	tc := &TwitterClient{
+		connector: conn,
+		userCache: map[string]*types.User{
+			"42": {IDStr: "42", ScreenName: "alexk", Name: "Alex Kontorovich",
+				ProfileImageURLHTTPS: "https://pbs.twimg.com/profile_images/x.jpg"},
+			"43": {IDStr: "43"}, // no display info: must be excluded
+		}}
+	info := tc.feedChatInfo(&bridgev2.Portal{Portal: &database.Portal{Metadata: &PortalMetadata{Feed: &FeedPortalMetadata{Kind: "home"}}}})
+	if info == nil || info.Members == nil {
+		t.Fatal("feedChatInfo must carry a member list")
+	}
+	if info.Members.IsFull {
+		t.Fatal("feed member list must stay partial (never kick unlisted authors)")
+	}
+	found := false
+	for _, m := range info.Members.MemberMap {
+		if string(m.Sender) == "42" {
+			found = true
+			if m.UserInfo == nil || m.UserInfo.Name == nil || !strings.Contains(*m.UserInfo.Name, "Alex Kontorovich") {
+				t.Fatalf("author member UserInfo = %+v", m.UserInfo)
+			}
+			if m.UserInfo.Avatar == nil || m.UserInfo.Avatar.ID == "" {
+				t.Fatalf("author member avatar = %+v", m.UserInfo.Avatar)
+			}
+		}
+		if string(m.Sender) == "43" {
+			t.Fatal("author without display info must not be listed")
+		}
+	}
+	if !found {
+		t.Fatal("cached author 42 must be listed as a feed room member")
 	}
 }

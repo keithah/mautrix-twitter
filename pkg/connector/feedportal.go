@@ -30,6 +30,7 @@ import (
 
 	"go.mau.fi/mautrix-twitter/pkg/feed"
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow"
+	"go.mau.fi/mautrix-twitter/pkg/twittermeow/data/types"
 )
 
 const (
@@ -308,17 +309,35 @@ func (tc *TwitterClient) cacheFeedAuthors(posts []*feed.Post) {
 // numeric ID. Never includes a "(Twitter)" suffix — the feed room
 // branding already says X, and the ghost name carries the title.
 func feedAuthorLabel(post *feed.Post) (string, string) {
+	return feedAuthorLabelLookup(post, nil)
+}
+
+// feedAuthorLabelLookup is feedAuthorLabel with an injected user
+// lookup (by author ID). The lookup must consult the warmed user
+// cache: timeline payloads sometimes omit the embedded author
+// record entirely, and the numeric ID must never render as the
+// label when the cache knows the author.
+func feedAuthorLabelLookup(post *feed.Post, lookup func(id string) (name, handle string)) (string, string) {
 	if post == nil {
 		return "", ""
 	}
 	eff := post.EffectiveAuthor()
-	handle := ""
+	// Author record may live on the effective post (repost original)
+	// or on the outer post (sharer attribution uses the outer).
+	name, handle := "", ""
 	if eff.Author != nil {
+		name = eff.Author.Name
 		handle = eff.Author.ScreenName
 	}
-	name := ""
-	if eff.Author != nil && eff.Author.Name != "" {
-		name = eff.Author.Name
+	if (name == "" || handle == "") && lookup != nil {
+		if cn, ch := lookup(eff.AuthorID); cn != "" || ch != "" {
+			if name == "" {
+				name = cn
+			}
+			if handle == "" {
+				handle = ch
+			}
+		}
 	}
 	if name == "" && handle != "" {
 		name = "@" + handle
@@ -327,6 +346,21 @@ func feedAuthorLabel(post *feed.Post) (string, string) {
 		name = eff.AuthorID
 	}
 	return name, handle
+}
+
+// cachedAuthorLabel resolves (name, handle) for an author ID from
+// the connector user cache (warmed by warmFeedAuthorCache).
+func (tc *TwitterClient) cachedAuthorLabel(id string) (string, string) {
+	if id == "" {
+		return "", ""
+	}
+	tc.userCacheLock.RLock()
+	defer tc.userCacheLock.RUnlock()
+	u := tc.userCache[id]
+	if u == nil {
+		return "", ""
+	}
+	return u.Name, u.ScreenName
 }
 
 // resolveProfileURL builds a WORKING profile URL. x.com/<numeric-id>
@@ -363,7 +397,7 @@ func (tc *TwitterClient) resolveProfileURL(post *feed.Post) string {
 // plain-text and HTML forms. Time is omitted (no dangling separator)
 // when the post carries no timestamp.
 func (tc *TwitterClient) feedHeaderLines(post *feed.Post) (string, string) {
-	name, handle := feedAuthorLabel(post)
+	name, handle := feedAuthorLabelLookup(post, tc.cachedAuthorLabel)
 	eff := post.EffectiveAuthor()
 	profileURL := tc.resolveProfileURL(post)
 	when := ""
@@ -399,12 +433,12 @@ func (tc *TwitterClient) feedHeaderLines(post *feed.Post) (string, string) {
 // reply whose parent is not threaded in this room. parent may be
 // nil (payload withheld the body): the fallback still links to the
 // parent post so the reply is never context-free.
-func parentQuoteLines(parent *feed.Post, parentID string) (string, string, bool) {
+func parentQuoteLines(parent *feed.Post, parentID string, lookup func(id string) (name, handle string)) (string, string, bool) {
 	if parentID == "" {
 		return "", "", false
 	}
 	if parent != nil {
-		name, handle := feedAuthorLabel(parent)
+		name, handle := feedAuthorLabelLookup(parent, lookup)
 		_ = name
 		link := parent.Permalink
 		if link == "" {
@@ -523,7 +557,7 @@ func (tc *TwitterClient) convertFeedPostInBatch(ctx context.Context, portal *bri
 		}
 		bodyHeader, htmlHeader := tc.feedHeaderLines(post)
 		if !threaded && post.ReplyToID != "" {
-			if bodyBlock, htmlBlock, ok := parentQuoteLines(parent, post.ReplyToID); ok {
+			if bodyBlock, htmlBlock, ok := parentQuoteLines(parent, post.ReplyToID, tc.cachedAuthorLabel); ok {
 				c.Body = bodyBlock + "\n" + c.Body
 				if c.FormattedBody != "" {
 					c.Format = event.FormatHTML
@@ -601,7 +635,7 @@ func (tc *TwitterClient) convertFeedPostInBatch(ctx context.Context, portal *bri
 	// inside the reposted original's block).
 	if q := post.QuotedPost(); q != nil {
 		eff := q.EffectiveAuthor()
-		name := quotedAuthorName(eff)
+		name := quotedAuthorNameLookup(eff, tc.cachedAuthorLabel)
 		for _, part := range converted.Parts {
 			c := part.Content
 			if c == nil || (c.Body == "" && !c.MsgType.IsMedia()) {
@@ -642,6 +676,13 @@ func (tc *TwitterClient) feedParentPostFor(post *feed.Post, batch map[string]net
 
 // quotedAuthorName names a quoted post's author for the quote block.
 func quotedAuthorName(post *feed.Post) string {
+	return quotedAuthorNameLookup(post, nil)
+}
+
+// quotedAuthorNameLookup falls back to the injected user lookup
+// (warmed cache) when the quoted post's embedded record lacks a
+// name — same never-numeric rule as feedAuthorLabel.
+func quotedAuthorNameLookup(post *feed.Post, lookup func(id string) (name, handle string)) string {
 	if post == nil {
 		return ""
 	}
@@ -651,6 +692,13 @@ func quotedAuthorName(post *feed.Post) string {
 		}
 		if post.Author.ScreenName != "" {
 			return "@" + post.Author.ScreenName
+		}
+	}
+	if lookup != nil {
+		if cn, ch := lookup(post.AuthorID); cn != "" {
+			return cn
+		} else if ch != "" {
+			return "@" + ch
 		}
 	}
 	if post.AuthorID != "" {
@@ -666,7 +714,34 @@ func (tc *TwitterClient) feedEventSender(post *feed.Post) bridgev2.EventSender {
 	if post.IsRepost && post.RepostOf != nil {
 		effective = post.RepostOf
 	}
+	// Ghost names/avatars reach the room through feedChatInfo's member
+	// list (bridgev2 syncParticipants -> ghost.UpdateInfo), not through
+	// EventSender, which carries no UserInfo in this bridgev2 version.
 	return tc.MakeEventSender(effective.AuthorID)
+}
+
+// cachedFeedAuthorIDs lists user-cache IDs that are feed authors
+// (have display info). Used to populate feed room members.
+func (tc *TwitterClient) cachedFeedAuthorIDs() []string {
+	tc.userCacheLock.RLock()
+	defer tc.userCacheLock.RUnlock()
+	out := make([]string, 0, len(tc.userCache))
+	for id, u := range tc.userCache {
+		if u != nil && hasXChatUserDisplayInfo(u) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// cachedUser returns the cached user record for an ID, or nil.
+func (tc *TwitterClient) cachedUser(id string) *types.User {
+	if id == "" {
+		return nil
+	}
+	tc.userCacheLock.RLock()
+	defer tc.userCacheLock.RUnlock()
+	return tc.userCache[id]
 }
 
 // backfillPostSendable reports whether bridgev2's forward sender
@@ -933,16 +1008,32 @@ func (tc *TwitterClient) feedChatInfo(portal *bridgev2.Portal) *bridgev2.ChatInf
 	}
 	roomType := database.RoomTypeDefault
 	xIcon := &bridgev2.Avatar{MXC: id.ContentURIString("mxc://maunium.net/kbYtMeRPvXehbHXZtvOnUcyu")}
-	if !tc.connector.Config.X {
+	if tc.connector == nil || !tc.connector.Config.X {
 		xIcon = &bridgev2.Avatar{MXC: id.ContentURIString("mxc://maunium.net/HVHcnusJkQcpVcsVGZRELLCn")}
 	}
 	// Feed rooms are normal group rooms, not DM message requests. Include
 	// the login owner as a member so bridgev2 invites/joins them at creation
 	// instead of leaving them as a pending invite named after the user.
+	// Also list every cached feed author with their UserInfo: bridgev2's
+	// member sync pushes ghost.UpdateInfo + profile reconciliation for
+	// listed members, which is what writes real names/avatars into the
+	// room (IsFull=false, so unlisted members are never kicked). Without
+	// this, feed senders keep the generic silhouette forever.
 	members := bridgev2.ChatMemberMap{}
 	if tc.userLogin != nil {
 		members.Set(bridgev2.ChatMember{
 			EventSender: bridgev2.EventSender{IsFromMe: true},
+			Membership:  event.MembershipJoin,
+		})
+	}
+	for _, authorID := range tc.cachedFeedAuthorIDs() {
+		u := tc.cachedUser(authorID)
+		if u == nil || !hasXChatUserDisplayInfo(u) {
+			continue
+		}
+		members.Set(bridgev2.ChatMember{
+			EventSender: tc.MakeEventSender(authorID),
+			UserInfo:    tc.connector.wrapUserInfo(tc.client, u),
 			Membership:  event.MembershipJoin,
 		})
 	}
