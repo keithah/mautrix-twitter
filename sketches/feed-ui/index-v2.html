@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>X feed in Beeper — v2: replies, threads, clean headers</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;background:#0f1419;color:#e7e9ea;-webkit-font-smoothing:antialiased}
+  .wrap{max-width:1180px;margin:0 auto;padding:28px 20px 60px}
+  h1{font-size:22px;margin-bottom:6px}
+  .sub{color:#8b98a5;font-size:14px;margin-bottom:26px;line-height:1.55}
+  .sub b{color:#e7e9ea}
+  .grid{display:grid;grid-template-columns:1fr;gap:26px}
+  @media(min-width:920px){.grid{grid-template-columns:1fr 1fr}.wide{grid-column:1/-1}}
+  .card{background:#15202b;border:1px solid #2f3336;border-radius:16px;padding:18px 20px}
+  .card h2{font-size:16px;margin-bottom:4px}
+  .card .why{color:#8b98a5;font-size:13px;line-height:1.55;margin-bottom:16px}
+  .room-name{font-weight:700;font-size:15px;margin-bottom:2px}
+  .room-topic{color:#8b98a5;font-size:12.5px;margin-bottom:14px}
+  .msg{display:flex;gap:10px;margin:16px 0}
+  .av{width:40px;height:40px;border-radius:50%;flex:0 0 40px;display:flex;align-items:center;justify-content:center;font-weight:700;color:#fff;font-size:15px;background:#536471}
+  .a1{background:#1d9bf0}.a2{background:#7856ff}.a3{background:#f91880}.a4{background:#00ba7c}.a5{background:#ff7a00}
+  .body{flex:1;min-width:0;background:#1b2836;border:1px solid #2f3336;border-radius:14px;padding:12px 14px}
+  .hdr{font-weight:700;font-size:14.5px}
+  .hdr .h{color:#8b98a5;font-weight:400}
+  .hdr .when{color:#8b98a5;font-weight:400;font-size:12.5px}
+  .text{font-size:15px;line-height:1.45;margin-top:3px;white-space:pre-wrap}
+  .text a{color:#1d9bf0;text-decoration:none}
+  .links{font-size:13.5px;margin-top:7px}
+  .links a{color:#1d9bf0;text-decoration:none;margin-right:10px}
+  .quote{border-left:3px solid #536471;background:#0f1419;border-radius:8px;padding:9px 12px;margin-top:8px;font-size:14px}
+  .quote .qname{font-weight:700}
+  .quote .qh{color:#8b98a5}
+  .quote .qtext{margin-top:3px;line-height:1.45}
+  .quote .qfrom{color:#8b98a5;font-size:12.5px;margin-top:6px}
+  .parent{border-left:3px solid #1d9bf0;background:#0f1419;border-radius:8px;padding:9px 12px;margin-bottom:9px;font-size:14px}
+  .parent .pname{font-weight:700}
+  .parent .ph{color:#8b98a5}
+  .parent .ptext{margin-top:3px;line-height:1.45;color:#c9d1d9}
+  .parent .pmeta{color:#8b98a5;font-size:12.5px;margin-top:6px}
+  .parent .pmeta a{color:#1d9bf0;text-decoration:none}
+  .fwd{color:#8b98a5;font-size:13px;margin-top:7px}
+  .threadlink{color:#1d9bf0;font-size:13px;margin-top:7px;cursor:pointer}
+  .threadlink:hover{text-decoration:underline}
+  .threadpane{border:1px solid #2f3336;border-radius:12px;background:#0f1419;padding:12px 14px;margin-top:10px}
+  .threadpane h3{font-size:12.5px;color:#8b98a5;font-weight:600;margin-bottom:8px;text-transform:uppercase;letter-spacing:.04em}
+  .reply{border-left:2px solid #2f3336;padding:6px 0 6px 12px;margin:8px 0}
+  .reply .who{font-weight:700;font-size:13.5px}
+  .reply .who .h{color:#8b98a5;font-weight:400}
+  .reply .rtext{font-size:14px;line-height:1.45;margin-top:2px}
+  .reply .rtext a{color:#1d9bf0;text-decoration:none}
+  .reply .nested{margin-left:16px;border-left:2px solid #2f3336;padding-left:12px}
+  .note{color:#8b98a5;font-size:12.5px;line-height:1.55;margin-top:12px}
+  .hidden{display:none}
+  .tag{display:inline-block;background:#1d9bf0;color:#fff;font-size:11px;font-weight:700;border-radius:20px;padding:2px 9px;margin-left:8px;vertical-align:2px}
+  .compare{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  @media(max-width:640px){.compare{grid-template-columns:1fr}}
+  .before .body{opacity:.75}
+  .clabel{font-size:12px;color:#8b98a5;font-weight:700;text-transform:uppercase;letter-spacing:.05em;margin-bottom:2px}
+</style></head><body>
+<div class="wrap">
+  <h1>X feed in Beeper — v2</h1>
+  <p class="sub">Dropped: comments-on-demand (3), profile peek (4), engagement, link previews, and the <b>“(Twitter)”</b> suffix.
+  <br>Kept and fixed: <b>header line</b> (name + @handle + time, linked), <b>every reply shows its parent</b>, and <b>click a post → its comments open in the thread pane</b> (only replies we already have — nothing extra is fetched).</p>
+
+  <div class="grid">
+
+    <!-- ===== A: replies always show their parent ===== -->
+    <section class="card">
+      <h2>Reply context — always show the parent<span class="tag">core ask</span></h2>
+      <p class="why">Two cases. <b>Parent in this room:</b> the reply threads under it (click opens the thread). <b>Parent not in this room</b> (someone else's post, filtered, or a breakout): the parent post is quoted inline at the top of the reply — author, text, and a link — so a reply never floats context-free. Today the second case shows nothing.</p>
+      <div class="room-name"># X Home</div><div class="room-topic">Your X bridged feed · read-only</div>
+
+      <div class="msg"><div class="av a1">A</div><div class="body">
+        <div class="hdr"><a href="#" style="color:#e7e9ea;text-decoration:none">Alex Kontorovich</a> <span class="h">@alexk</span> <span class="when">· 10:17 AM</span></div>
+        <div class="text">Yes! It's the best time ever to go into math!</div>
+        <div class="links"><a href="#">(profile)</a><a href="#">(link)</a></div>
+        <div class="threadlink" onclick="document.getElementById('ta').classList.toggle('hidden')">💬 Open thread (2 replies we have)</div>
+        <div id="ta" class="threadpane hidden"><h3>Thread</h3>
+          <div class="reply"><span class="who">Maria Chen <span class="h">@mariachen</span></span><div class="rtext">Counterpoint: it's also the best time to be a poet with a calculator.</div></div>
+          <div class="reply nested"><span class="who">Alex Kontorovich <span class="h">@alexk</span></span><div class="rtext">Ha — agreed, on condition the calculator is also doing the proofs.</div></div>
+        </div>
+      </div></div>
+
+      <div class="msg"><div class="av a4">D</div><div class="body">
+        <div class="parent"><span class="pname">Some Stranger</span> <span class="ph">@stranger</span>
+          <div class="ptext">“Unpopular opinion: pentagons are the best polygons and I will die on this hill.”</div>
+          <div class="pmeta">the post this replies to · <a href="#">(link)</a></div></div>
+        <div class="hdr"><a href="#" style="color:#e7e9ea;text-decoration:none">Dev Patel</a> <span class="h">@devp</span> <span class="when">· 10:31 AM</span></div>
+        <div class="text">As a pentagon, I feel seen. Die on the hill, I'll bring the tiling.</div>
+        <div class="links"><a href="#">(profile)</a><a href="#">(link)</a></div>
+      </div></div>
+      <p class="note">No new X fetch: the parent arrives with the reply in the timeline payload (reply_to + bundled module). If X ever withholds it, we fall back to “Replying to @handle” + link — never a context-free fragment.</p>
+    </section>
+
+    <!-- ===== B: header line, no duplication ===== -->
+    <section class="card wide">
+      <h2>Header line — name + @handle + time<span class="tag">no “(Twitter)”</span></h2>
+      <p class="why">First line of every message: <b>Display Name @handle · time</b>, name linking to the profile, handle linking too. No <b>(Twitter)</b> suffix anywhere — the X Home room and its icon already say that. Compare today (left) vs v2 (right). Click “Open thread” on the right message.</p>
+      <div class="compare">
+        <div class="before">
+          <div class="clabel">Today</div>
+          <div class="msg"><div class="av a2">C</div><div class="body">
+            <div style="font-weight:700;font-size:14.5px">Combo (@comma_ai) (Twitter) <span style="color:#8b98a5;font-weight:400">@comma_ai</span></div>
+            <div class="text">So I've had my @comma_ai in my Gen R1T for about a week now and while I'm still figuring it out… I feel like I have a whole new truck again.</div>
+            <div class="links"><a href="#">(profile)</a><a href="#">(link)</a></div>
+            <div class="fwd">↷ Forwarded by Amp'd Adventures</div>
+          </div></div>
+        </div>
+        <div>
+          <div class="clabel">v2</div>
+          <div class="msg"><div class="av a2">C</div><div class="body">
+            <div class="hdr"><a href="#" style="color:#e7e9ea;text-decoration:none">Combo</a> <a href="#" style="color:#8b98a5;text-decoration:none">@comma_ai</a> <span class="when">· 10:44 AM</span></div>
+            <div class="text">So I've had my <a href="#">@comma_ai</a> in my Gen R1T for about a week now and while I'm still figuring it out… I feel like I have a whole new truck again.</div>
+            <div class="links"><a href="#">(profile)</a><a href="#">(link)</a></div>
+            <div class="fwd">↷ Forwarded by Amp'd Adventures</div>
+            <div class="threadlink" onclick="document.getElementById('tb').classList.toggle('hidden')">💬 Open thread (1 reply we have)</div>
+            <div id="tb" class="threadpane hidden"><h3>Thread</h3>
+              <div class="reply"><span class="who">Amp'd Adventures <span class="h">@ampdadventures</span></span><div class="rtext">Full write-up with the roadtrip numbers is up — link in bio.</div></div>
+            </div>
+          </div></div>
+        </div>
+      </div>
+      <p class="note">Quote-tweets keep the shipped blockquote under the text, reposts keep “Forwarded by”, media stays media. Header is plain data we already parse (name, screen name, timestamp) — no new X endpoints.</p>
+    </section>
+
+    <!-- ===== C: quoted + repost-of-quote ===== -->
+    <section class="card wide">
+      <h2>Quotes inside replies inside reposts<span class="tag">all compose</span></h2>
+      <p class="why">The three decorations stack predictably: parent context on top (when replying), then the post, then its quote block, then (profile)/(link), then Forwarded-by. Nothing is fetched on demand; everything shown arrived in the timeline payload.</p>
+      <div class="msg" style="max-width:640px"><div class="av a3">M</div><div class="body">
+        <div class="parent"><span class="pname">Maria Chen</span> <span class="ph">@mariachen</span>
+          <div class="ptext">“Pentagons tile beautifully — full thread below.”</div>
+          <div class="pmeta">the post this replies to · <a href="#">(link)</a></div></div>
+        <div class="hdr"><a href="#" style="color:#e7e9ea;text-decoration:none">MoonPay</a> <a href="#" style="color:#8b98a5;text-decoration:none">@moonpay</a> <span class="when">· 10:44 AM</span></div>
+        <div class="text">moving value</div>
+        <div class="quote"><span class="qname">Carol Quoted</span> <span class="qh">@carol</span>
+          <div class="qtext">“the quoted original text — pentagons do tile, and here is the picture to prove it.”</div>
+          <div class="qfrom">Quoted from Carol Quoted @carol</div></div>
+        <div class="links"><a href="#">(profile)</a><a href="#">(link)</a></div>
+        <div class="fwd">↷ Forwarded by MoonPay</div>
+      </div></div>
+      <p class="note">Media: the outer post's media shows as the message media; quoted media follows as its own parts (shipped in the quote commit). Comments you “open” are exactly the replies already delivered — no TweetDetail fetch, no bot command needed for reading.</p>
+    </section>
+  </div>
+</div>
+</body></html>

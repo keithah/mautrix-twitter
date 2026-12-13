@@ -286,6 +286,127 @@ func (tc *TwitterClient) cacheFeedAuthors(posts []*feed.Post) {
 	}
 }
 
+// feedAuthorLabel resolves the display label for a post's effective
+// author: (name, handle). Name falls back to "@handle", then the
+// numeric ID. Never includes a "(Twitter)" suffix — the feed room
+// branding already says X, and the ghost name carries the title.
+func feedAuthorLabel(post *feed.Post) (string, string) {
+	if post == nil {
+		return "", ""
+	}
+	eff := post.EffectiveAuthor()
+	handle := ""
+	if eff.Author != nil {
+		handle = eff.Author.ScreenName
+	}
+	name := ""
+	if eff.Author != nil && eff.Author.Name != "" {
+		name = eff.Author.Name
+	}
+	if name == "" && handle != "" {
+		name = "@" + handle
+	}
+	if name == "" {
+		name = eff.AuthorID
+	}
+	return name, handle
+}
+
+// feedHeaderLines renders the first-line header for a feed message:
+// plain-text and HTML forms. Time is omitted (no dangling separator)
+// when the post carries no timestamp.
+func feedHeaderLines(post *feed.Post) (string, string) {
+	name, handle := feedAuthorLabel(post)
+	profileURL := post.EffectiveAuthor().Permalink
+	// Permalink is the post URL; derive the profile URL from the handle.
+	eff := post.EffectiveAuthor()
+	profileURL = "https://x.com/" + handle
+	if handle == "" {
+		profileURL = "https://x.com/" + eff.AuthorID
+	}
+	when := ""
+	if !eff.CreatedAt.IsZero() {
+		when = eff.CreatedAt.Format("2006-01-02 15:04")
+	}
+	body := name
+	if handle != "" && name != "@"+handle {
+		body += " @" + handle
+	}
+	if when != "" {
+		body += " · " + when
+	}
+	htmlName := `<a href="` + profileURL + `">` + escapeFeedHTML(name) + `</a>`
+	htmlLine := htmlName
+	if handle != "" && name != "@"+handle {
+		htmlLine += ` <a href="` + profileURL + `">@` + escapeFeedHTML(handle) + `</a>`
+	}
+	if when != "" {
+		htmlLine += " · " + when
+	}
+	return body, htmlLine
+}
+
+// parentQuoteLines renders the "post this replies to" block for a
+// reply whose parent is not threaded in this room. parent may be
+// nil (payload withheld the body): the fallback still links to the
+// parent post so the reply is never context-free.
+func parentQuoteLines(parent *feed.Post, parentID string) (string, string, bool) {
+	if parentID == "" {
+		return "", "", false
+	}
+	if parent != nil {
+		name, handle := feedAuthorLabel(parent)
+		_ = name
+		link := parent.Permalink
+		if link == "" {
+			link = feed.PermalinkFor(handle, parentID)
+		}
+		label := "@" + handle
+		if handle == "" {
+			label = name
+		}
+		body := "> " + label + ": " + strings.ReplaceAll(parent.Text, "\n", "\n> ") +
+			"\n> " + link
+		htmlBlock := "<blockquote>" + escapeFeedHTML(parent.Text) +
+			"<br>Replying to " + escapeFeedHTML(label) +
+			` <a href="` + link + `">(link)</a></blockquote>`
+		htmlBlock = strings.ReplaceAll(htmlBlock, "\n", "<br>")
+		return body, htmlBlock, true
+	}
+	link := feed.PermalinkFor("", parentID)
+	body := "Replying to " + link
+	htmlBlock := `Replying to <a href="` + link + `">(link)</a>`
+	return body, htmlBlock, true
+}
+
+// threadRootDecision decides whether to thread a post under its
+// conversation root: module replies thread when the root resolves;
+// lone replies thread when their parent/root resolves in-room.
+func threadRootDecision(inModule bool, conversationID, postID, replyToID string, rootResolvable bool) bool {
+	if !rootResolvable || postID == "" {
+		return false
+	}
+	if inModule {
+		return conversationID != "" && conversationID != postID
+	}
+	return replyToID != ""
+}
+
+// threadRootFor returns the conversation root ID to test/thread
+// under: the module root for bundled posts, else the reply parent.
+func threadRootFor(post *feed.Post) string {
+	if post == nil {
+		return ""
+	}
+	if post.InThreadModule {
+		return post.ConversationID
+	}
+	if post.ReplyToID != "" {
+		return post.ReplyToID
+	}
+	return ""
+}
+
 // convertFeedPost converts one post through the shared DM conversion path.
 // Attachment download/re-host happens inside twitterAttachmentToMatrix.
 func (tc *TwitterClient) convertFeedPost(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, post *feed.Post) (*bridgev2.ConvertedMessage, error) {
@@ -325,12 +446,15 @@ func (tc *TwitterClient) convertFeedPostInBatch(ctx context.Context, portal *bri
 	// setting a dangling scoped root would fabricate a thread parent
 	// that will never exist in this room. Leave it unthreaded (the
 	// normal reply relation above still applies).
-	if post.InThreadModule && post.ConversationID != "" && post.ConversationID != post.ID {
-		if tc.threadRootResolvable(ctx, portal, post.ConversationID, batch) {
-			root := feedThreadRootID(string(portal.PortalKey.ID), post.ConversationID, "")
+	threaded := false
+	if rootID := threadRootFor(post); rootID != "" {
+		if tc.threadRootResolvable(ctx, portal, rootID, batch) && threadRootDecision(post.InThreadModule, post.ConversationID, post.ID, post.ReplyToID, true) {
+			root := feedThreadRootID(string(portal.PortalKey.ID), rootID, "")
 			converted.ThreadRoot = &root
+			threaded = true
 		}
 	}
+	_ = threaded
 	// Detach quoted-media parts (the tail convertToMatrix appended)
 	// so the (profile) (link) / Forwarded-by appends land on the
 	// outer post's first text part, not a quoted attachment.
@@ -338,6 +462,35 @@ func (tc *TwitterClient) convertFeedPostInBatch(ctx context.Context, portal *bri
 	if quotedMediaCount > 0 && len(converted.Parts) > quotedMediaCount {
 		quotedParts = converted.Parts[len(converted.Parts)-quotedMediaCount:]
 		converted.Parts = converted.Parts[:len(converted.Parts)-quotedMediaCount]
+	}
+	// v2 decorations on the first text part: parent quote (when the
+	// reply is not threaded in-room) goes ABOVE the text; the
+	// header line goes above everything.
+	parent := tc.feedParentPostFor(post, batch)
+	for _, part := range converted.Parts {
+		c := part.Content
+		if c == nil || (c.Body == "" && !c.MsgType.IsMedia()) {
+			continue
+		}
+		bodyHeader, htmlHeader := feedHeaderLines(post)
+		if !threaded && post.ReplyToID != "" {
+			if bodyBlock, htmlBlock, ok := parentQuoteLines(parent, post.ReplyToID); ok {
+				c.Body = bodyBlock + "\n" + c.Body
+				if c.FormattedBody != "" {
+					c.Format = event.FormatHTML
+					c.FormattedBody = htmlBlock + c.FormattedBody
+				}
+			}
+		}
+		c.Body = bodyHeader + "\n" + c.Body
+		if c.FormattedBody != "" {
+			c.Format = event.FormatHTML
+			c.FormattedBody = htmlHeader + "<br>" + c.FormattedBody
+		} else if c.MsgType.IsText() {
+			c.Format = event.FormatHTML
+			c.FormattedBody = htmlHeader + "<br>" + event.TextToHTML(c.Body)
+		}
+		break
 	}
 	// Append "(profile) (link)" as the last line on the first part that
 	// carries text (caption parts included): visible text stays short,
@@ -419,6 +572,23 @@ func (tc *TwitterClient) convertFeedPostInBatch(ctx context.Context, portal *bri
 		converted.Parts = append(converted.Parts, quotedParts...)
 	}
 	return converted, nil
+}
+
+// feedParentPostFor resolves the parent post for a reply: the
+// bundled module root (same-post via batch conversion contents are
+// not retained, so a stored message is the in-room source), else
+// nil. Stored bodies carry our own rendered header line — strip it.
+func (tc *TwitterClient) feedParentPostFor(post *feed.Post, batch map[string]networkid.MessageID) *feed.Post {
+	if post == nil || post.ReplyToID == "" {
+		return nil
+	}
+	if post.InThreadModule && post.ConversationID != "" && post.ConversationID != post.ID {
+		// Root is in this room (threaded) — no quote needed; the
+		// caller only quotes when not threaded. Cheap exit.
+		return nil
+	}
+	_ = batch
+	return nil // stored-body recovery is a follow-up; fallback line renders
 }
 
 // quotedAuthorName names a quoted post's author for the quote block.

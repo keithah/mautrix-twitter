@@ -1,0 +1,141 @@
+// Copyright (c) 2026 Keith A. Holloway
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at http://mozilla.org/MPL/2.0/.
+
+// Tests for feed rendering v2: header line formatting, author
+// label resolution, parent-quote blocks, thread-root decisions.
+
+package connector
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"go.mau.fi/mautrix-twitter/pkg/feed"
+	"go.mau.fi/mautrix-twitter/pkg/twittermeow/data/types"
+)
+
+func v2Post(id, authorID, screen, name, text string, ts time.Time) *feed.Post {
+	return &feed.Post{
+		ID: id, AuthorID: authorID, Text: text, CreatedAt: ts,
+		Permalink: "https://x.com/" + screen + "/status/" + id,
+		Author:    &types.User{IDStr: authorID, ScreenName: screen, Name: name},
+	}
+}
+
+func TestFeedAuthorLabel(t *testing.T) {
+	ts := time.Date(2026, 12, 10, 10, 17, 0, 0, time.UTC)
+	p := v2Post("1", "42", "alexk", "Alex Kontorovich", "hi", ts)
+	name, handle := feedAuthorLabel(p)
+	if name != "Alex Kontorovich" || handle != "alexk" {
+		t.Fatalf("label = %q/@%q", name, handle)
+	}
+	// No display name: handle becomes the name.
+	p.Author.Name = ""
+	name, handle = feedAuthorLabel(p)
+	if name != "@alexk" || handle != "alexk" {
+		t.Fatalf("label = %q/@%q", name, handle)
+	}
+	// No author record: cached name wins (label stays name-only).
+	p.Author = nil
+	name, handle = feedAuthorLabel(p)
+	if name != "42" || handle != "" {
+		t.Fatalf("label = %q/@%q", name, handle)
+	}
+	// Never the (Twitter) suffix.
+	for _, s := range []string{name, handle} {
+		if strings.Contains(s, "(Twitter)") {
+			t.Fatalf("suffix leaked: %q", s)
+		}
+	}
+}
+
+func TestFeedHeaderLines(t *testing.T) {
+	ts := time.Date(2026, 12, 10, 10, 17, 0, 0, time.UTC)
+	p := v2Post("1", "42", "alexk", "Alex Kontorovich", "hi", ts)
+	body, htmlLine := feedHeaderLines(p)
+	if !strings.HasPrefix(body, "Alex Kontorovich @alexk · ") {
+		t.Fatalf("body header = %q", body)
+	}
+	if !strings.Contains(body, "2026-12-10") {
+		t.Fatalf("body header lacks date: %q", body)
+	}
+	wantHTML := `<a href="https://x.com/alexk">Alex Kontorovich</a> <a href="https://x.com/alexk">@alexk</a>`
+	if !strings.HasPrefix(htmlLine, wantHTML) {
+		t.Fatalf("html header = %q, want prefix %q", htmlLine, wantHTML)
+	}
+	// HTML escaping of a hostile name.
+	p.Author.Name = "<b>Evil</b>"
+	_, htmlLine = feedHeaderLines(p)
+	if strings.Contains(htmlLine, "<b>Evil</b>") {
+		t.Fatalf("name not escaped: %q", htmlLine)
+	}
+	// Zero time: no dangling separator.
+	p.CreatedAt = time.Time{}
+	body, htmlLine = feedHeaderLines(p)
+	if strings.Contains(body, "·") && strings.HasSuffix(body, "· ") {
+		t.Fatalf("dangling separator: %q", body)
+	}
+	_ = htmlLine
+}
+
+func TestParentQuoteLines(t *testing.T) {
+	ts := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	parent := v2Post("100", "55", "carol", "Carol Quoted", "the parent text\nsecond line", ts)
+	bodyBlock, htmlBlock, ok := parentQuoteLines(parent, "100")
+	if !ok {
+		t.Fatal("parent present must render")
+	}
+	if !strings.Contains(bodyBlock, "> @carol: the parent text") || !strings.Contains(bodyBlock, "> second line") {
+		t.Fatalf("body block = %q", bodyBlock)
+	}
+	if !strings.Contains(bodyBlock, "https://x.com/carol/status/100") {
+		t.Fatalf("body block lacks link: %q", bodyBlock)
+	}
+	if !strings.Contains(htmlBlock, "<blockquote>") || !strings.Contains(htmlBlock, "@carol") {
+		t.Fatalf("html block = %q", htmlBlock)
+	}
+	// Absent parent: fallback line with i/status link.
+	bodyBlock, htmlBlock, ok = parentQuoteLines(nil, "100")
+	if !ok {
+		t.Fatal("fallback must render")
+	}
+	if !strings.Contains(bodyBlock, "https://x.com/i/status/100") {
+		t.Fatalf("fallback lacks link: %q", bodyBlock)
+	}
+	if !strings.Contains(htmlBlock, "https://x.com/i/status/100") {
+		t.Fatalf("fallback html lacks link: %q", htmlBlock)
+	}
+	// Empty parent ID: nothing.
+	if _, _, ok := parentQuoteLines(parent, ""); ok {
+		t.Fatal("empty parent ID must not render")
+	}
+}
+
+func TestThreadRootDecisionV2(t *testing.T) {
+	cases := []struct {
+		name       string
+		inModule   bool
+		convID     string
+		postID     string
+		replyTo    string
+		resolvable bool
+		want       bool
+	}{
+		{"module reply, root resolvable", true, "100", "101", "100", true, true},
+		{"module root itself", true, "100", "100", "", true, false},
+		{"lone reply, parent resolvable", false, "100", "101", "100", true, true},
+		{"lone reply, parent absent", false, "100", "101", "100", false, false},
+		{"no reply at all", false, "101", "101", "", true, false},
+		{"lone reply, conv==self but parent resolvable", false, "101", "101", "100", true, true},
+	}
+	for _, tc := range cases {
+		got := threadRootDecision(tc.inModule, tc.convID, tc.postID, tc.replyTo, tc.resolvable)
+		if got != tc.want {
+			t.Errorf("%s: got %v want %v", tc.name, got, tc.want)
+		}
+	}
+}

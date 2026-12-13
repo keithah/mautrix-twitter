@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>X feed in Beeper — mockups 2/3/4</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;background:#0f1419;color:#e7e9ea;-webkit-font-smoothing:antialiased}
+  .wrap{max-width:1180px;margin:0 auto;padding:28px 20px 60px}
+  h1{font-size:22px;margin-bottom:6px}
+  .sub{color:#8b98a5;font-size:14px;margin-bottom:28px;line-height:1.5}
+  .grid{display:grid;grid-template-columns:1fr;gap:26px}
+  @media(min-width:900px){.grid{grid-template-columns:1fr 1fr}.wide{grid-column:1/-1}}
+  .card{background:#15202b;border:1px solid #2f3336;border-radius:16px;padding:18px 20px}
+  .card h2{font-size:16px;margin-bottom:4px}
+  .card .why{color:#8b98a5;font-size:13px;line-height:1.55;margin-bottom:16px}
+  .room-name{font-weight:700;font-size:15px;margin-bottom:2px}
+  .room-topic{color:#8b98a5;font-size:12.5px;margin-bottom:14px}
+  .msg{display:flex;gap:10px;margin:14px 0}
+  .av{width:40px;height:40px;border-radius:50%;flex:0 0 40px;display:flex;align-items:center;justify-content:center;font-weight:700;color:#fff;font-size:15px}
+  .a1{background:#1d9bf0}.a2{background:#7856ff}.a3{background:#f91880}.bot{background:#536471}
+  .body{flex:1;min-width:0}
+  .sender{font-weight:700;font-size:14.5px}
+  .sender .handle{color:#8b98a5;font-weight:400}
+  .sender .time{color:#8b98a5;font-weight:400;font-size:12.5px}
+  .text{font-size:15px;line-height:1.45;margin-top:2px;white-space:pre-wrap}
+  .text a{color:#1d9bf0;text-decoration:none}
+  .links{font-size:13.5px;margin-top:6px}
+  .links a{color:#1d9bf0;text-decoration:none;margin-right:10px}
+  .quote{border-left:3px solid #536471;background:#1b2836;border-radius:8px;padding:10px 12px;margin-top:8px;font-size:14px}
+  .quote .qname{font-weight:700}
+  .quote .qtext{margin-top:3px;line-height:1.45}
+  .quote .qfrom{color:#8b98a5;font-size:12.5px;margin-top:6px}
+  .fwd{color:#8b98a5;font-size:13px;margin-top:7px}
+  .hdr{font-weight:700;font-size:14.5px}
+  .hdr .h{color:#8b98a5;font-weight:400}
+  .hdr .when{color:#8b98a5;font-weight:400;font-size:12.5px}
+  .thread-hint{color:#1d9bf0;font-size:13px;margin-top:6px;cursor:pointer}
+  .thread-hint:hover{text-decoration:underline}
+  .threadpane{border:1px solid #2f3336;border-radius:12px;background:#0f1419;padding:12px 14px;margin-top:10px}
+  .threadpane h3{font-size:13px;color:#8b98a5;font-weight:600;margin-bottom:8px;text-transform:uppercase;letter-spacing:.04em}
+  .reply{border-left:2px solid #2f3336;padding:6px 0 6px 12px;margin:8px 0}
+  .reply .who{font-weight:700;font-size:13.5px}
+  .reply .who .h{color:#8b98a5;font-weight:400}
+  .reply .rtext{font-size:14px;line-height:1.45;margin-top:2px}
+  .reply .nested{margin-left:18px;border-left:2px solid #2f3336;padding-left:12px}
+  .more{color:#1d9bf0;font-size:13px;margin-top:8px}
+  .profile-card{border:1px solid #2f3336;border-radius:14px;overflow:hidden;background:#0f1419}
+  .banner{height:74px;background:linear-gradient(120deg,#1d9bf0,#7856ff)}
+  .pbody{padding:0 16px 16px}
+  .pav{width:72px;height:72px;border-radius:50%;border:4px solid #0f1419;margin-top:-36px;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:26px;color:#fff;background:#1d9bf0}
+  .pname{font-weight:800;font-size:19px;margin-top:8px}
+  .phandle{color:#8b98a5;font-size:14px}
+  .pbio{font-size:14.5px;line-height:1.5;margin-top:10px}
+  .pmeta{color:#8b98a5;font-size:13.5px;margin-top:10px;line-height:1.6}
+  .pmeta b{color:#e7e9ea}
+  .cmd{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;background:#000;color:#e7e9ea;border:1px solid #2f3336;border-radius:10px;padding:10px 12px;font-size:13.5px;margin:10px 0 18px}
+  .cmd .k{color:#8b98a5}
+  .note{color:#8b98a5;font-size:12.5px;line-height:1.55;margin-top:12px}
+  .toggle{color:#1d9bf0;font-size:13px;cursor:pointer;user-select:none}
+  .toggle:hover{text-decoration:underline}
+  .hidden{display:none}
+  .botmsg{background:#1b2836;border:1px solid #2f3336;border-radius:12px;padding:10px 12px;font-size:14px;line-height:1.5;margin-top:10px}
+  .botmsg .t{font-weight:700}
+</style></head><body>
+<div class="wrap">
+  <h1>X feed in Beeper — what 2 / 3 / 4 would look like</h1>
+  <p class="sub">Same posts, same data X already sends us. You said: no engagement counts, no link previews.
+  <br>(2) author header line inside the message · (3) comments on demand via <b>feed thread</b> · (4) profile peek via <b>feed user</b>.
+  Click the "comments" line in mockup 2 to see the thread open. In mockup 3/4, click the command to run it.</p>
+
+  <div class="grid">
+
+    <!-- ============ 2: author header line ============ -->
+    <section class="card">
+      <h2>2 — Author header line</h2>
+      <p class="why">First line of every message becomes <b>Display Name @handle · time</b>. In Beeper the sender name already shows above the bubble, so this mainly helps notifications, plain-text clients, and scanning a forwarded room. Toggle it: click “hide header” to compare with today.</p>
+      <div class="room-name"># X Home</div>
+      <div class="room-topic">Your X bridged feed · read-only</div>
+
+      <div class="msg"><div class="av a1">A</div><div class="body">
+        <div class="hdrline"><span class="hdr">Alex Kontorovich <span class="h">@alexk</span></span> <span class="when">· 10:17 AM</span></div>
+        <div class="sender">Alex Kontorovich (Twitter)</div>
+        <div class="text">Yes! It's the best time ever to go into math!</div>
+        <div class="links"><a href="#">(profile)</a><a href="#">(link)</a></div>
+        <div class="thread-hint" onclick="document.getElementById('t2').classList.toggle('hidden')">💬 3 replies in thread — click to open</div>
+        <div id="t2" class="threadpane hidden">
+          <h3>Thread</h3>
+          <div class="reply"><span class="who">Maria Chen <span class="h">@mariachen</span></span><div class="rtext">Counterpoint: it's also the best time to be a poet with a calculator.</div></div>
+          <div class="reply nested"><span class="who">Alex Kontorovich <span class="h">@alexk</span></span><div class="rtext">Ha — agreed, on condition the calculator is also doing the proofs.</div></div>
+        </div>
+      </div></div>
+
+      <div class="msg"><div class="av a2">B</div><div class="body">
+        <div class="hdrline"><span class="hdr">Bob Reposter <span class="h">@bob</span></span> <span class="when">· 9:41 AM</span></div>
+        <div class="sender">Bob Reposter (Twitter)</div>
+        <div class="text">New post on the board: pentagons tile beautifully. Full thread below.</div>
+        <div class="quote"><span class="qname">Carol Quoted</span> <span style="color:#8b98a5">@carol</span>
+          <div class="qtext">the quoted original text — pentagons do tile, and here is the picture to prove it.</div>
+          <div class="qfrom">Quoted from Carol Quoted @carol</div></div>
+        <div class="links"><a href="#">(profile)</a><a href="#">(link)</a></div>
+        <div class="fwd">↷ Forwarded by Bob Reposter</div>
+      </div></div>
+      <p class="note">Header = name + @handle + time, from data already in the payload. Nothing else changes. In Beeper it duplicates the sender line above the bubble — that's the trade-off to judge in the toggle.</p>
+      <span class="toggle" onclick="toggleHdr(this)">hide header line (today's look)</span>
+    </section>
+
+    <!-- ============ 3: comments on demand ============ -->
+    <section class="card">
+      <h2>3 — Read the comments on demand</h2>
+      <p class="why">You tell the bridgebot <b>feed thread &lt;id&gt;</b> (or the (link) URL) and it fetches that post's reply conversation from X and posts it <b>into the post's thread</b> in the room — replies nested under the root, yours included. Click “Run it” below.</p>
+      <div class="cmd"><span class="k">You → @sh-twitterbot:</span> feed thread https://x.com/alexk/status/2131913661262217381</div>
+      <span class="toggle" onclick="document.getElementById('t3').classList.toggle('hidden')">▶ Run it — show the fetched thread in X Home</span>
+      <div id="t3" class="hidden">
+        <div class="room-name" style="margin-top:14px"># X Home</div><div class="room-topic">fetch lands in the post's thread pane</div>
+        <div class="msg"><div class="av a1">A</div><div class="body">
+          <div class="sender">Alex Kontorovich (Twitter)</div>
+          <div class="text">Yes! It's the best time ever to go into math!</div>
+          <div class="links"><a href="#">(profile)</a><a href="#">(link)</a></div>
+          <div class="threadpane"><h3>Thread · fetched from X</h3>
+            <div class="reply"><span class="who">Maria Chen <span class="h">@mariachen</span></span><div class="rtext">Counterpoint: it's also the best time to be a poet with a calculator.</div>
+              <div class="nested"><div class="reply"><span class="who">Alex Kontorovich <span class="h">@alexk</span></span><div class="rtext">Ha — agreed, on condition the calculator is also doing the proofs.</div></div></div></div>
+            <div class="reply"><span class="who">Dev Patel <span class="h">@devp</span></span><div class="rtext">Source? This smells like a Fields-medal flex.</div></div>
+            <div class="reply"><span class="who">Alex Kontorovich <span class="h">@alexk</span></span><div class="rtext">No flex — just: arxivs, code, and students who can actually <i>run</i> things now.</div></div>
+            <div class="more">… 36 replies · Say <b>feed thread &lt;id&gt; more</b> for the next page</div>
+          </div>
+        </div></div>
+      </div>
+      <p class="note">Needs one new X read (TweetDetail) + parser reuse. Replies you already got via bundled threads dedupe — bridgev2 won't double-post them. Deleted/protected posts come back as “unavailable”, never a crash.</p>
+    </section>
+
+    <!-- ============ 4: profile peek ============ -->
+    <section class="card wide">
+      <h2>4 — Click a person → profile peek</h2>
+      <p class="why">Matrix can't open a person page, so the peek is a bridgebot command: <b>feed user @carol</b> posts her profile card + recent posts into the management DM (or the room you ran it in). Click “Run it”.</p>
+      <div class="cmd"><span class="k">You → @sh-twitterbot:</span> feed user @carol</div>
+      <span class="toggle" onclick="document.getElementById('t4').classList.toggle('hidden')">▶ Run it — show the profile card + recent posts</span>
+      <div id="t4" class="hidden" style="margin-top:16px">
+        <div class="msg"><div class="av bot">🤖</div><div class="body">
+          <div class="sender">sh-twitter bridgebot</div>
+          <div class="profile-card">
+            <div class="banner"></div>
+            <div class="pbody">
+              <div class="pav">C</div>
+              <div class="pname">Carol Quoted</div>
+              <div class="phandle">@carol · <a href="#" style="color:#1d9bf0;text-decoration:none">x.com/carol</a></div>
+              <div class="pbio">Mathematician. Pentagons, tilings, and the occasional group theory joke. She/her.</div>
+              <div class="pmeta">📍 Princeton, NJ · 🔗 carol.example.edu · Joined March 2009<br><b>1,284</b> Following · <b>48.2K</b> Followers · <b>6,311</b> posts</div>
+            </div>
+          </div>
+          <div style="margin-top:14px">
+            <div class="reply"><span class="who">Carol Quoted <span class="h">@carol</span></span> <span style="color:#8b98a5;font-size:12.5px">· Dec 10</span><div class="rtext">the quoted original text — pentagons do tile, and here is the picture to prove it.</div></div>
+            <div class="reply"><span class="who">Carol Quoted <span class="h">@carol</span></span> <span style="color:#8b98a5;font-size:12.5px">· Dec 9</span><div class="rtext">Hot take: every tiling paper should ship the picture first and the proof second.</div></div>
+            <div class="reply"><span class="who">Carol Quoted <span class="h">@carol</span></span> <span style="color:#8b98a5;font-size:12.5px">· Dec 8</span><div class="rtext">↷ Forwarded by Carol Quoted: “pentagons tile beautifully”</div></div>
+          </div>
+          <div class="botmsg"><span class="t">Want her in your feed?</span> Run <b>feed breakout @carol</b> — creates her room and seeds it with these posts.</div>
+        </div></div>
+      </div>
+      <p class="note">Needs UserByScreenName + the profile-originals timeline (the renamed UserTweets). Same probe class as (3). This is also the natural on-ramp: peek → breakout room, no ghost-user posts needed.</p>
+    </section>
+  </div>
+</div>
+<script>
+function toggleHdr(el){
+  var on = document.querySelector('.hdrline').style.display !== 'none';
+  document.querySelectorAll('.hdrline').forEach(function(n){ n.style.display = on ? 'none' : ''; });
+  el.textContent = on ? 'show header line' : 'hide header line (today\'s look)';
+}
+</script>
+</body></html>
