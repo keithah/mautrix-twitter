@@ -415,7 +415,7 @@ func parentQuoteLines(parent *feed.Post, parentID string, lookup func(id string)
 		}
 		body := "> " + label + ": " + strings.ReplaceAll(parent.Text, "\n", "\n> ") +
 			"\n> " + link
-		htmlBlock := "<blockquote>" + escapeFeedHTML(parent.Text) +
+		htmlBlock := "<blockquote>" + strings.ReplaceAll(escapeFeedHTML(parent.Text), "\n", "<br>") +
 			"<br>Replying to " + escapeFeedHTML(label) +
 			` <a href="` + link + `">(link)</a></blockquote>`
 		htmlBlock = strings.ReplaceAll(htmlBlock, "\n", "<br>")
@@ -475,13 +475,33 @@ func (tc *TwitterClient) convertFeedPost(ctx context.Context, portal *bridgev2.P
 // convertFeedPostInBatch is convertFeedPost with the current backfill
 // batch available for reply resolution (parents converted in the same
 // response aren't in the DB yet).
+// firstTextPart returns the first converted part carrying text (or
+// a media caption), or nil. Shared by the decoration passes below
+// (parent quote, quote block, link line, forwarded-by).
+func firstTextPart(parts []*bridgev2.ConvertedMessagePart) *event.MessageEventContent {
+	for _, part := range parts {
+		c := part.Content
+		if c == nil || (c.Body == "" && !c.MsgType.IsMedia()) {
+			continue
+		}
+		return c
+	}
+	return nil
+}
+
 func (tc *TwitterClient) convertFeedPostInBatch(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, post *feed.Post, batch map[string]networkid.MessageID) (*bridgev2.ConvertedMessage, error) {
 	// Quoted media parts are appended LAST by convertToMatrix (its
 	// attachments are converted in order and the text part merges
 	// into the FIRST media part), so remember the tail slice here.
 	quotedMediaCount := 0
 	if q := post.QuotedPost(); q != nil {
-		quotedMediaCount = len(q.EffectiveAuthor().Media)
+		// Count only non-nil media: a nil entry converts to no part,
+		// and detaching by a stale count would steal an outer part.
+		for _, m := range q.EffectiveAuthor().Media {
+			if m != nil {
+				quotedMediaCount++
+			}
+		}
 	}
 	convCtx, convCancel := context.WithTimeout(ctx, 90*time.Second)
 	defer convCancel()
@@ -533,21 +553,31 @@ func (tc *TwitterClient) convertFeedPostInBatch(ctx context.Context, portal *bri
 	// every bubble, so an in-body header only duplicated them
 	// (Keith, 2026-12-13: "lets get rid of this line entirely").
 	parent := tc.feedParentPostFor(post, batch)
-	for _, part := range converted.Parts {
-		c := part.Content
-		if c == nil || (c.Body == "" && !c.MsgType.IsMedia()) {
-			continue
-		}
-		if !threaded && post.ReplyToID != "" {
-			if bodyBlock, htmlBlock, ok := parentQuoteLines(parent, post.ReplyToID, tc.cachedAuthorLabel); ok {
-				c.Body = bodyBlock + "\n" + c.Body
-				if c.FormattedBody != "" {
-					c.Format = event.FormatHTML
-					c.FormattedBody = htmlBlock + c.FormattedBody
-				}
+	if c := firstTextPart(converted.Parts); c != nil && !threaded && post.ReplyToID != "" {
+		if bodyBlock, htmlBlock, ok := parentQuoteLines(parent, post.ReplyToID, tc.cachedAuthorLabel); ok {
+			c.Body = bodyBlock + "\n" + c.Body
+			if c.FormattedBody != "" {
+				c.Format = event.FormatHTML
+				c.FormattedBody = htmlBlock + c.FormattedBody
 			}
 		}
-		break
+	}
+	// Inline quoted post: blockquote with quoted author + text,
+	// placed BEFORE the (profile)(link) last line and the
+	// Forwarded-by attribution so reading order is: text, quote,
+	// links, forwarded-by. Quoted media parts follow as their own
+	// messages. A repost of a quote keeps both.
+	if q := post.QuotedPost(); q != nil {
+		eff := q.EffectiveAuthor()
+		name := quotedAuthorNameLookup(eff, tc.cachedAuthorLabel)
+		if c := firstTextPart(converted.Parts); c != nil {
+			c.Body += "\n> " + strings.ReplaceAll(eff.Text, "\n", "\n> ") + "\nQuoted from " + name
+			if c.FormattedBody != "" {
+				c.Format = event.FormatHTML
+				c.FormattedBody += "<blockquote>" + strings.ReplaceAll(escapeFeedHTML(eff.Text), "\n", "<br>") +
+					"<br>Quoted from " + escapeFeedHTML(name) + "</blockquote>"
+			}
+		}
 	}
 	// Append "(profile) (link)" as the last line on the first part that
 	// carries text (caption parts included): visible text stays short,
@@ -555,11 +585,7 @@ func (tc *TwitterClient) convertFeedPostInBatch(ctx context.Context, portal *bri
 	// Body gets the real URLs (plain-text clients); FormattedBody gets
 	// the short linked labels.
 	profileURL := tc.resolveProfileURL(post)
-	for _, part := range converted.Parts {
-		c := part.Content
-		if c == nil || (c.Body == "" && !c.MsgType.IsMedia()) {
-			continue
-		}
+	if c := firstTextPart(converted.Parts); c != nil {
 		linkLine := post.Permalink
 		if profileURL != "" {
 			linkLine = profileURL + " " + post.Permalink
@@ -584,7 +610,6 @@ func (tc *TwitterClient) convertFeedPostInBatch(ctx context.Context, portal *bri
 			c.Format = event.FormatHTML
 			c.FormattedBody = event.TextToHTML(strings.TrimSuffix(c.Body, "\n"+linkLine)) + "<br>" + htmlLine
 		}
-		break
 	}
 	// Reposts: the DM conversion path stamps a bare "↷ Forwarded"
 	// notice (msgconv.markForwarded) and shows the ORIGINAL author
@@ -593,39 +618,13 @@ func (tc *TwitterClient) convertFeedPostInBatch(ctx context.Context, portal *bri
 	if len(converted.Parts) > 0 && post.IsRepost {
 		name := reposterDisplayName(post, tc.reposterCachedName(post.AuthorID))
 		if name != "" {
-			for _, part := range converted.Parts {
-				c := part.Content
-				if c == nil || (c.Body == "" && !c.MsgType.IsMedia()) {
-					continue
-				}
+			if c := firstTextPart(converted.Parts); c != nil {
 				c.Body += "\n↷ Forwarded by " + name
 				if c.FormattedBody != "" {
 					c.Format = event.FormatHTML
 					c.FormattedBody += "<br>↷ Forwarded by " + escapeFeedHTML(name)
 				}
-				break
 			}
-		}
-	}
-	// Inline quoted post: blockquote with quoted author + text on
-	// the first text part; quoted media parts follow as their own
-	// messages. A repost of a quote keeps both (the quote sits
-	// inside the reposted original's block).
-	if q := post.QuotedPost(); q != nil {
-		eff := q.EffectiveAuthor()
-		name := quotedAuthorNameLookup(eff, tc.cachedAuthorLabel)
-		for _, part := range converted.Parts {
-			c := part.Content
-			if c == nil || (c.Body == "" && !c.MsgType.IsMedia()) {
-				continue
-			}
-			c.Body += "\n> " + strings.ReplaceAll(eff.Text, "\n", "\n> ") + "\nQuoted from " + name
-			if c.FormattedBody != "" {
-				c.Format = event.FormatHTML
-				c.FormattedBody += "<blockquote>" + escapeFeedHTML(eff.Text) +
-					"<br>Quoted from " + escapeFeedHTML(name) + "</blockquote>"
-			}
-			break
 		}
 	}
 	if len(quotedParts) > 0 {
@@ -856,11 +855,15 @@ func (tc *TwitterClient) feedFetchMessages(ctx context.Context, params bridgev2.
 			continue
 		}
 		succeeded[p.ID] = true
-		// Backfill deliveries count as seen in this room too, so the
-		// scoped member roster includes scroll-backfilled authors.
-		if fm2 := feedMetaOf(portal); fm2 != nil {
-			if ea := p.EffectiveAuthor().AuthorID; ea != "" {
-				withFeedVarsLock(&tc.feedVarsLock, func() { recordSeenAuthorLocked(fm2, ea) })
+		// Backfill deliveries count as seen in this room too — but
+		// only when the forward sender keeps the post (same predicate
+		// as batch indexing below); dropped posts must not join the
+		// roster.
+		if backfillPostSendableTS(p, params.Forward, anchorTS) {
+			if fm2 := feedMetaOf(portal); fm2 != nil {
+				if ea := p.EffectiveAuthor().AuthorID; ea != "" {
+					withFeedVarsLock(&tc.feedVarsLock, func() { recordSeenAuthorLocked(fm2, ea) })
+				}
 			}
 		}
 		// Index only posts the forward sender will keep: a root
@@ -924,10 +927,15 @@ func (tc *TwitterClient) feedFetchMessages(ctx context.Context, params bridgev2.
 		// (or to initialize an empty seed): a forward fetch returning a
 		// head cursor must not replace an established backward
 		// continuation (B3 -> B1 would rescan pages on next scroll-up).
-		if bottomCursor != "" && bottomCursor != fm.LastBottomCursor && (!params.Forward || fm.LastBottomCursor == "") {
-			fm.LastBottomCursor = bottomCursor
-			changed = true
-		}
+		// Compare+write under feedVarsLock: the live poll holds the
+		// same lock around its metadata writes, and a bare read here
+		// raced it (RevEngine round-3 #11).
+		withFeedVarsLock(&tc.feedVarsLock, func() {
+			if bottomCursor != "" && bottomCursor != fm.LastBottomCursor && (!params.Forward || fm.LastBottomCursor == "") {
+				fm.LastBottomCursor = bottomCursor
+				changed = true
+			}
+		})
 		if clearLastErrorIfRevision(&tc.feedVarsLock, fm, errRevAtStart) {
 			changed = true
 		}

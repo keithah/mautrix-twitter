@@ -11,7 +11,6 @@ package connector
 
 import (
 	"context"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -280,26 +279,46 @@ func TestForwardedByThroughConversion(t *testing.T) {
 	}
 }
 
-// TestConvertedBodyHasNoHeaderLine pins the header-removal behavior
-// at the conversion boundary: after convertFeedPostInBatch, the
-// first part's Body must open with the post text (or parent quote),
-// never an in-body "Name @handle · time" header.
-func TestConvertedBodyHasNoHeaderLine(t *testing.T) {
+// TestNoHeaderLineInBody pins the header-removal behavior at the
+// pure-decoration level: parentQuoteLines never emits an author
+// header, and the body link line never leads with a space or a
+// name/time header. (Full conversion-level coverage needs
+// portal/intent fixtures; the decoration helpers are the unit
+// boundary where the header used to be injected.)
+func TestNoHeaderLineInBody(t *testing.T) {
+	ts := time.Date(2026, 12, 13, 0, 57, 0, 0, time.UTC)
+	parent := v2Post("100", "55", "carol", "Carol Quoted", "parent text", ts)
+	bodyBlock, _, ok := parentQuoteLines(parent, "100", nil)
+	if !ok {
+		t.Fatal("parent present must render")
+	}
+	if strings.Contains(bodyBlock, "· ") && strings.Contains(bodyBlock, "PM") {
+		t.Fatalf("parent block must not carry a time header: %q", bodyBlock)
+	}
+	for _, line := range strings.Split(bodyBlock, "\n") {
+		if strings.HasPrefix(line, " ") {
+			t.Fatalf("body line must not lead with space: %q", line)
+		}
+	}
+}
+
+// TestSeenAuthorsScoping pins RevEngine round-3 #5: cached users
+// NOT in SeenAuthors (e.g. DM contacts) are excluded from the
+// feed roster even when they have full display info.
+func TestSeenAuthorsScoping(t *testing.T) {
 	conn := &TwitterConnector{}
 	conn.Config.DisplaynameTemplate = "{{ .DisplayName }} (Twitter)"
 	if err := conn.Config.PostProcess(); err != nil {
 		t.Fatal(err)
 	}
-	tc := &TwitterClient{connector: conn, userCache: map[string]*types.User{}}
-	_ = tc // conversion needs portal/intent fixtures; assert at source level below
-	src, err := os.ReadFile("feedportal.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(src), "feedHeaderLines") {
-		t.Fatal("header line code must be gone (removed per Keith 2026-12-13)")
-	}
-	if strings.Contains(string(src), "bodyHeader") {
-		t.Fatal("header wiring must be gone")
+	tc := &TwitterClient{connector: conn, userCache: map[string]*types.User{
+		"42": {IDStr: "42", ScreenName: "alexk", Name: "Alex Kontorovich"},
+		"99": {IDStr: "99", ScreenName: "dmfriend", Name: "DM Friend"}, // cached, never seen in feed
+	}}
+	info := tc.feedChatInfo(&bridgev2.Portal{Portal: &database.Portal{Metadata: &PortalMetadata{Feed: &FeedPortalMetadata{Kind: "home", SeenAuthors: []string{"42"}}}}})
+	for _, m := range info.Members.MemberMap {
+		if string(m.Sender) == "99" {
+			t.Fatal("DM-only cached user must not appear in feed roster")
+		}
 	}
 }

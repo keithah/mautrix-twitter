@@ -833,6 +833,10 @@ func (tc *TwitterClient) HandleMatrixReadReceipt(ctx context.Context, msg *bridg
 	if msg.Portal.MessageRequest {
 		return nil
 	}
+	// Feed rooms are read-only mirrors: never mark X conversations read.
+	if IsFeedPortalID(msg.Portal.PortalKey.ID) {
+		return nil
+	}
 	conversationID := ParsePortalID(msg.Portal.ID)
 	readUpTo, readAt := matrixReadReceiptTimes(msg)
 
@@ -1018,6 +1022,10 @@ func (tc *TwitterClient) HandleMatrixEdit(ctx context.Context, edit *bridgev2.Ma
 }
 
 func (tc *TwitterClient) HandleMatrixViewingChat(ctx context.Context, chat *bridgev2.MatrixViewingChat) error {
+	// Feed rooms are not DM conversations: never set X active convo.
+	if chat.Portal != nil && IsFeedPortalID(chat.Portal.PortalKey.ID) {
+		return nil
+	}
 	conversationID := ""
 	if chat.Portal != nil {
 		conversationID = ParsePortalID(chat.Portal.ID)

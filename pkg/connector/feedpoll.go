@@ -700,6 +700,18 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 	page := &feed.Page{Posts: posts, BottomCursor: bottomCursor}
 	tc.warmFeedAuthorCache(ctx, page.Posts)
 	tc.cacheFeedAuthors(page.Posts)
+	// Record this page's authors as seen NOW (delivery records the
+	// same set moments later) so the post-warm member sync below
+	// already lists them with UserInfo this cycle.
+	if fmHome := feedMetaOf(home); fmHome != nil {
+		withFeedVarsLock(&tc.feedVarsLock, func() {
+			for _, p := range page.Posts {
+				if ea := p.EffectiveAuthor().AuthorID; ea != "" {
+					recordSeenAuthorLocked(fmHome, ea)
+				}
+			}
+		})
+	}
 	// Member profiles were synced at poll start (ensureFeedPortal),
 	// before this fetch warmed the cache. Re-sync now so cached
 	// authors land in the room with names/avatars on this cycle.
@@ -1395,7 +1407,7 @@ func (tc *TwitterClient) deliverFeedPostBatch(ctx context.Context, portal *bridg
 		// the persist below, so the saved metadata carries it.
 		effAuthorID := post.EffectiveAuthor().AuthorID
 		if fm2 := feedMetaOf(portal); fm2 != nil && effAuthorID != "" {
-			recordSeenAuthorLocked(fm2, effAuthorID)
+			withFeedVarsLock(&tc.feedVarsLock, func() { recordSeenAuthorLocked(fm2, effAuthorID) })
 		}
 		// Persist when either state changed: a cleared retry below
 		// the watermark advances nothing, and losing the clear on
@@ -1776,7 +1788,7 @@ func replyFeedSet(ce *commands.Event, tc *TwitterClient) {
 		// Do NOT call feedPollInterval() here: it re-enters feedVariables
 		// and would deadlock on feedVarsLock (held above). Report the
 		// saved value and the connector default computed lock-free.
-		ce.Reply("Poll interval set to %ds (applies on next poller restart/reconnect; connector config default is %ds).", secs, connectorFeedPollDefaultSecs(tc.connector.Config.Feed.PollIntervalSecs))
+		ce.Reply("Poll interval set to %ds (applies from the next poll cycle; connector config default is %ds).", secs, connectorFeedPollDefaultSecs(tc.connector.Config.Feed.PollIntervalSecs))
 		// feedVarsLock is held by this handler for the whole switch,
 		// so this save marshals under the same lock that guards
 		// RetryOrigins (no withFeedVarsLock: it would deadlock).
