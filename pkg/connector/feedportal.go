@@ -380,6 +380,26 @@ func backfillPostSendable(post *feed.Post, forward bool, anchorID string) bool {
 	return compareTweetIDs(post.ID, anchorID) >= 0
 }
 
+// coveredPrefixID returns the watermark-safe commit boundary for a
+// fetched page: the successful prefix above current, where posts
+// the forward sender will drop (before the anchor) count as NOT
+// covered -- converting them must not let the watermark jump over
+// an unsent post. Pure core for tests.
+func coveredPrefixID(posts []*feed.Post, succeeded map[string]bool, forward bool, anchorID, current string) string {
+	sendable := make(map[string]bool, len(posts))
+	for _, post := range posts {
+		if post == nil {
+			continue
+		}
+		sendable[post.ID] = backfillPostSendable(post, forward, anchorID)
+	}
+	effective := make(map[string]bool, len(succeeded))
+	for id, ok := range succeeded {
+		effective[id] = ok && sendable[id]
+	}
+	return successfulPrefixID(posts, effective, current)
+}
+
 // feedFetchMessages serves FetchMessages for feed portals: forward = poll
 // catch-up / seed, backward = scroll-up pagination. Filters (incl. the
 // hard no-ads rule, applied in the parser) apply on every path.
@@ -399,6 +419,11 @@ func (tc *TwitterClient) feedFetchMessages(ctx context.Context, params bridgev2.
 		count = 100
 	}
 
+	// Snapshot the error this operation started with: the
+	// completion callback (which can run long after a live poll
+	// recorded a newer fetch error) must only clear an error that
+	// is still the one present when this fetch began.
+	errAtStart := lastErrorOf(&tc.feedVarsLock, fm)
 	cursor := string(params.Cursor)
 	if !params.Forward && cursor == "" && fm.LastBottomCursor != "" {
 		// Seed only: bridgev2's backfill task passes an explicit cursor
@@ -486,7 +511,7 @@ func (tc *TwitterClient) feedFetchMessages(ctx context.Context, params bridgev2.
 	// Successful-prefix only: a conversion failure mid-page stops
 	// the watermark at the last contiguous success, so the failed
 	// post (recorded for retry above) is never jumped over.
-	newestOK := successfulPrefixID(posts, succeeded, watermarkOf(&tc.feedVarsLock, fm))
+	newestOK := coveredPrefixID(posts, succeeded, params.Forward, anchorID, watermarkOf(&tc.feedVarsLock, fm))
 	// A forward page that does not reach the previous watermark must
 	// not move it: committing its newest ID (300 over watermark 100,
 	// page 251-300) would skip 101-250 forever. Only commit when the
@@ -522,7 +547,7 @@ func (tc *TwitterClient) feedFetchMessages(ctx context.Context, params bridgev2.
 			fm.LastBottomCursor = bottomCursor
 			changed = true
 		}
-		if lastErrorOf(&tc.feedVarsLock, fm) != "" {
+		if cur := lastErrorOf(&tc.feedVarsLock, fm); cur != "" && cur == errAtStart {
 			setLastError(&tc.feedVarsLock, fm, "")
 			changed = true
 		}

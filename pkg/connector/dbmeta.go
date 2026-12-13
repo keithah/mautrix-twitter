@@ -422,10 +422,37 @@ func recordRetryOrigin(fm *FeedPortalMetadata, id, origin string) {
 		fm.RetryOrigins = make(map[string]string)
 	}
 	if origin != "" {
-		if _, ok := fm.RetryOrigins[id]; !ok {
-			fm.RetryOrigins[id] = origin
-		}
+		// Fresh capture wins: a post re-seen on a newer page must
+		// resume from that page, not a stale older origin.
+		fm.RetryOrigins[id] = origin
 	}
+}
+
+// recordRetryContinuation advances a retry's origin to the bottom
+// cursor of a capped scan that fetched toward it but stopped
+// before reaching it. An exhausted scan (empty bottom) clears the
+// retry: no cursor can reach the target anymore.
+func recordRetryContinuation(fm *FeedPortalMetadata, id, bottomCursor string) {
+	if fm == nil || id == "" {
+		return
+	}
+	if bottomCursor == "" {
+		clearRetry(fm, id)
+		return
+	}
+	if !postIDInRetry(fm, id) {
+		return
+	}
+	if fm.RetryOrigins == nil {
+		fm.RetryOrigins = make(map[string]string)
+	}
+	fm.RetryOrigins[id] = bottomCursor
+}
+
+// matchesRange reports whether this checkpoint still represents the
+// exact range + origin that produced a replay result.
+func (cp *BreakoutCheckpoint) matchesRange(fromID, toID, cursor string) bool {
+	return cp != nil && cp.FromID == fromID && cp.ToID == toID && cp.Cursor == cursor
 }
 
 // retryOriginOf returns the fetch cursor recorded for a retry ID.

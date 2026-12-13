@@ -200,15 +200,21 @@ func parseTweetResult(res gjson.Result) *Post {
 	}
 	noteEnt := noteResult.Get("entity_set")
 	useNoteEnt := noteEnt.Exists() && noteEnt.IsObject()
-	entSrc := legacy.Get("entities")
-	if useNoteEnt {
-		entSrc = noteEnt
-	}
-	if ent := parseEntities(entSrc); ent != nil {
-		post.Entities = ent
-		post.Media = make([]*types.AttachmentInfo, 0, len(ent.Media))
-		for i := range ent.Media {
-			post.Media = append(post.Media, &ent.Media[i])
+	// Legacy entities index the truncated preview. When the note
+	// text replaces it, only note entities may be attached; with
+	// no entity_set there are none (media recovery below still
+	// salvages the attachment list with indices cleared).
+	if !usingNoteText || useNoteEnt {
+		entSrc := legacy.Get("entities")
+		if useNoteEnt {
+			entSrc = noteEnt
+		}
+		if ent := parseEntities(entSrc); ent != nil {
+			post.Entities = ent
+			post.Media = make([]*types.AttachmentInfo, 0, len(ent.Media))
+			for i := range ent.Media {
+				post.Media = append(post.Media, &ent.Media[i])
+			}
 		}
 	}
 	// A note entity_set that omits media must not discard legacy media:
@@ -217,7 +223,9 @@ func parseTweetResult(res gjson.Result) *Post {
 	// the note text replaced: carrying them over would let the
 	// converter delete prose ranges from the note caption. Clear them
 	// whenever the displayed text is the note text (not the preview).
-	if useNoteEnt && len(post.Media) == 0 {
+	// This also covers note-without-entity_set: entities stay nil,
+	// but the attachment list is salvaged with indices cleared.
+	if usingNoteText && len(post.Media) == 0 {
 		if legacyEnt := parseEntities(legacy.Get("entities")); legacyEnt != nil && len(legacyEnt.Media) > 0 {
 			post.Media = make([]*types.AttachmentInfo, 0, len(legacyEnt.Media))
 			for i := range legacyEnt.Media {

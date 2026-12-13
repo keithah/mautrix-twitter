@@ -393,6 +393,17 @@ func (tc *TwitterClient) startFeedPoller(ctx context.Context) {
 	}()
 }
 
+// nextStopGeneration returns the generation a stop loop should
+// wait on next: nil when the stopped generation is no longer
+// installed (handles may be cleared), otherwise the replacement
+// generation that raced in. Pure core for tests.
+func nextStopGeneration(tracked, installed chan struct{}) chan struct{} {
+	if installed == nil || installed == tracked {
+		return nil
+	}
+	return installed
+}
+
 func (tc *TwitterClient) stopFeedPoller() {
 	tc.feedPollLock.Lock()
 	cancel := tc.feedPollCancel
@@ -416,8 +427,9 @@ func (tc *TwitterClient) stopFeedPoller() {
 	for {
 		tc.feedPollLock.Lock()
 		curCancel, curDone := tc.feedPollCancel, tc.feedPollDone
-		if curDone == nil || curDone == done {
-			if curDone == done {
+		next := nextStopGeneration(done, curDone)
+		if next == nil {
+			if curDone == done && done != nil {
 				tc.feedPollDone = nil
 				tc.feedPollCancel = nil
 			}
@@ -429,6 +441,10 @@ func (tc *TwitterClient) stopFeedPoller() {
 			curCancel()
 		}
 		<-curDone
+		// Track the generation we just stopped: comparing the next
+		// installed generation against the ORIGINAL one would loop
+		// forever on its already-closed done channel.
+		done = curDone
 	}
 }
 
@@ -502,6 +518,11 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 	replayScanComplete := false
 	var replayRes collectResult
 	hasReplayRes := false
+	// Identity of the checkpoint range/origin that produced
+	// replayRes; cursor advancement applies only while the live
+	// checkpoint still matches it (lookup-failure extension during
+	// this poll rebases the range and must not inherit it).
+	var replayRangeFrom, replayRangeTo, replayRangeCursor string
 	if fm0 := feedMetaOf(home); fm0 != nil && fm0.BreakoutCheckpoint != nil && fm0.BreakoutCheckpoint.needsReplay() {
 		cp := fm0.BreakoutCheckpoint
 		// Stop watermark: the post just below the range. Using FromID
@@ -513,6 +534,7 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 		// the unsettled posts below the saved cursor. Advancement
 		// happens after delivery, only when nothing fetched is
 		// left unsettled (see below).
+		replayRangeFrom, replayRangeTo, replayRangeCursor = cp.FromID, cp.ToID, cp.Cursor
 		replayRes = collectPollPagesFrom(func(cursor string) (*feed.Page, error) {
 			return tc.fetchTimelinePage(ctx, 50, cursor)
 		}, cp.Cursor, cp.FromID, maxPollCatchupPages)
@@ -555,6 +577,27 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 	}
 	page := &feed.Page{Posts: posts, BottomCursor: bottomCursor}
 	tc.cacheFeedAuthors(page.Posts)
+
+	// Restart safety: a capped/errored scan must persist its
+	// continuation BEFORE any delivery can save a newer watermark.
+	// Otherwise a restart mid-poll loses the unread gap: the head
+	// scan would stop at the advanced watermark and never reach
+	// the gap's posts. The continuation is the scan's bottom
+	// cursor (resume walks down from there) + the ORIGINAL stop;
+	// posts in the already-fetched window re-deliver harmlessly
+	// via bridgev2 dedup if the process dies between here and the
+	// tail save.
+	if !completed {
+		if fmPre := feedMetaOf(home); fmPre != nil {
+			if page.BottomCursor != "" {
+				fmPre.PendingCursor = page.BottomCursor
+			} else {
+				fmPre.PendingCursor = scan.OriginCursor
+			}
+			fmPre.PendingStopBefore = stopBefore
+			_ = home.Save(ctx)
+		}
+	}
 
 	// Load breakout portals for this receiver. If the lookup fails,
 	// deliver to home only WITHOUT advancing anything breakouts would
@@ -614,7 +657,21 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 				bm.BreakoutCheckpoint = cp
 			}
 			cp.extend(oldest, newest, scan.OriginCursor, postIDs(matchingPosts(posts, bm.AuthorID)))
-			_ = bp.Save(ctx)
+			if err := bp.Save(ctx); err != nil {
+				// Breakout checkpoint not durable: keep the same
+				// window pending on home's checkpoint too, so a
+				// restart cannot lose it after home advances.
+				log.Warn().Err(err).Msg("Failed to save roomless breakout checkpoint; retaining window on home checkpoint")
+				if fmHome := feedMetaOf(home); fmHome != nil {
+					hcp := fmHome.BreakoutCheckpoint
+					if hcp == nil {
+						hcp = &BreakoutCheckpoint{FromID: oldest, ToID: newest, Cursor: scan.OriginCursor}
+						fmHome.BreakoutCheckpoint = hcp
+					}
+					hcp.extend(oldest, newest, scan.OriginCursor, postIDs(matchingPosts(posts, bm.AuthorID)))
+					_ = home.Save(ctx)
+				}
+			}
 		}
 	}
 
@@ -666,9 +723,12 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 			if eff.AuthorID == bm.AuthorID || post.AuthorID == bm.AuthorID {
 				bStop := stopBefore
 				resumedBP := pendingCursor != ""
-				if bm2 := feedMetaOf(bp); bm2 != nil && bm2.BreakoutCheckpoint != nil && bm2.BreakoutCheckpoint.FromID != "" {
-					// Deliver against this breakout's own missed-range
-					// lower boundary, not home's live watermark.
+				if bm2 := feedMetaOf(bp); bm2 != nil && bm2.BreakoutCheckpoint != nil && bm2.BreakoutCheckpoint.FromID != "" && !resumedBP {
+					// Head poll only: deliver against this breakout's
+					// own missed-range lower boundary. On a resumed
+					// scan the main stop already bounds the gap;
+					// replacing it with FromID would block gap posts
+					// between the main stop and FromID.
 					bStop = bm2.BreakoutCheckpoint.FromID
 					resumedBP = true
 				}
@@ -719,6 +779,22 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 				}, job.origin, job.stop, maxPollCatchupPages)
 				if res.FetchErr != nil && len(res.Posts) == 0 {
 					continue
+				}
+				if !job.isCheckpoint && res.Reason == stopCapMore {
+					foundTarget := false
+					for _, post := range res.Posts {
+						if post != nil && post.ID == job.stop {
+							foundTarget = true
+							break
+						}
+					}
+					if !foundTarget {
+						for _, id := range job.retryIDs {
+							recordRetryContinuation(bm, id, res.BottomCursor)
+						}
+						_ = bp.Save(ctx)
+						continue
+					}
 				}
 				tc.cacheFeedAuthors(res.Posts)
 				windowSettled := make(map[string]bool, len(res.Posts))
@@ -777,7 +853,7 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 		// Non-empty capped windows advance only after delivery
 		// settles this window (below); a rejected post there stays
 		// reachable from the un-advanced cursor / its retry origin.
-		if fmC := feedMetaOf(home); fmC != nil && fmC.BreakoutCheckpoint != nil {
+		if fmC := feedMetaOf(home); fmC != nil && fmC.BreakoutCheckpoint != nil && fmC.BreakoutCheckpoint.matchesRange(replayRangeFrom, replayRangeTo, replayRangeCursor) {
 			fmC.BreakoutCheckpoint.Cursor = replayRes.BottomCursor
 			_ = home.Save(ctx)
 		}
@@ -868,6 +944,25 @@ afterHomeReplay:
 				}, origin, stop, maxPollCatchupPages)
 				if res.FetchErr != nil && len(res.Posts) == 0 {
 					continue
+				}
+				// Capped before reaching the stop/target: continue
+				// from this window's bottom next retry scan instead
+				// of restarting at a moving head forever.
+				if res.Reason == stopCapMore {
+					foundTarget := false
+					for _, post := range res.Posts {
+						if post != nil && post.ID == stop {
+							foundTarget = true
+							break
+						}
+					}
+					if !foundTarget {
+						for _, id := range ids {
+							recordRetryContinuation(feedMetaOf(home), id, res.BottomCursor)
+						}
+						_ = home.Save(ctx)
+						continue
+					}
 				}
 				tc.cacheFeedAuthors(res.Posts)
 				for _, post := range res.Posts {
@@ -1118,9 +1213,11 @@ func (tc *TwitterClient) recordFeedConversionFailure(ctx context.Context, portal
 		origin = origins[0]
 	}
 	recordRetryLocked(&tc.feedVarsLock, fm, postID, origin)
-	if fm.PendingStopBefore == "" || compareTweetIDs(postID, fm.PendingStopBefore) < 0 {
-		fm.PendingStopBefore = postID
-	}
+	// Deliberately do NOT touch PendingStopBefore/PendingCursor:
+	// an active catch-up gap owns that boundary. Setting it to the
+	// failed ID (especially replacing an empty stop) would make
+	// the next poll stop early and skip the gap's older posts.
+	// Retry scans recover from RetryIDs + origins instead.
 	_ = portal.Save(ctx)
 }
 
