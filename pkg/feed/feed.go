@@ -42,6 +42,7 @@ type Post struct {
 	Promoted  bool  // hard-filtered before delivery
 	Media     []*types.AttachmentInfo
 	QuotedID  string // quoted tweet id, if any
+	Quoted    *Post  // parsed quoted post, if any (rendered inline)
 	ReplyToID string
 
 	// ConversationID is the X conversation (thread) root id. For posts
@@ -266,7 +267,28 @@ func (p *Post) ToMessageData() *types.MessageData {
 	if effective.ReplyToID != "" && !p.IsRepost {
 		msg.ReplyData.ID = effective.ReplyToID
 	}
+	// Quoted original media rides along as extra attachments; the
+	// connector renders quote text inline and appends these parts
+	// after the quote block (see convertFeedPostInBatch).
+	if q := p.QuotedPost(); q != nil {
+		msg.Attachments = append(msg.Attachments, quotedMediaAttachments(q.EffectiveAuthor())...)
+	}
 	return msg
+}
+
+// QuotedPost returns the parsed quoted post (the outer post's own
+// quote, or the repost-original's quote for reposts of quotes).
+func (p *Post) QuotedPost() *Post {
+	if p == nil {
+		return nil
+	}
+	if p.Quoted != nil {
+		return p.Quoted
+	}
+	if p.IsRepost && p.RepostOf != nil {
+		return p.RepostOf.Quoted
+	}
+	return nil
 }
 
 func mediaAttachments(p *Post) []*types.Attachment {
@@ -287,6 +309,37 @@ func mediaAttachments(p *Post) []*types.Attachment {
 			// Tweet entities use media type values photo/video/animated_gif;
 			// anything else goes through the legacy Media field.
 			att.Media = m
+		}
+		out = append(out, att)
+	}
+	return out
+}
+
+// quotedMediaAttachments maps a quoted post's media onto attachments
+// with cloned AttachmentInfos and cleared Indices: the indices point
+// into the QUOTED text, and the shared converter would otherwise
+// apply them to the outer post's text and cut the wrong span.
+func quotedMediaAttachments(p *Post) []*types.Attachment {
+	if p == nil {
+		return nil
+	}
+	out := make([]*types.Attachment, 0, len(p.Media))
+	for _, m := range p.Media {
+		if m == nil {
+			continue
+		}
+		cp := *m
+		cp.Indices = nil
+		att := &types.Attachment{}
+		switch cp.Type {
+		case "photo":
+			att.Photo = &cp
+		case "video":
+			att.Video = &cp
+		case "animated_gif":
+			att.AnimatedGif = &cp
+		default:
+			att.Media = &cp
 		}
 		out = append(out, att)
 	}

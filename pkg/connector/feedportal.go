@@ -296,6 +296,13 @@ func (tc *TwitterClient) convertFeedPost(ctx context.Context, portal *bridgev2.P
 // batch available for reply resolution (parents converted in the same
 // response aren't in the DB yet).
 func (tc *TwitterClient) convertFeedPostInBatch(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, post *feed.Post, batch map[string]networkid.MessageID) (*bridgev2.ConvertedMessage, error) {
+	// Quoted media parts are appended LAST by convertToMatrix (its
+	// attachments are converted in order and the text part merges
+	// into the FIRST media part), so remember the tail slice here.
+	quotedMediaCount := 0
+	if q := post.QuotedPost(); q != nil {
+		quotedMediaCount = len(q.EffectiveAuthor().Media)
+	}
 	converted := tc.convertToMatrix(ctx, portal, intent, post.ToMessageData())
 	if converted == nil || len(converted.Parts) == 0 {
 		return nil, fmt.Errorf("feed conversion produced no parts for post %s", post.ID)
@@ -323,6 +330,14 @@ func (tc *TwitterClient) convertFeedPostInBatch(ctx context.Context, portal *bri
 			root := feedThreadRootID(string(portal.PortalKey.ID), post.ConversationID, "")
 			converted.ThreadRoot = &root
 		}
+	}
+	// Detach quoted-media parts (the tail convertToMatrix appended)
+	// so the (profile) (link) / Forwarded-by appends land on the
+	// outer post's first text part, not a quoted attachment.
+	var quotedParts []*bridgev2.ConvertedMessagePart
+	if quotedMediaCount > 0 && len(converted.Parts) > quotedMediaCount {
+		quotedParts = converted.Parts[len(converted.Parts)-quotedMediaCount:]
+		converted.Parts = converted.Parts[:len(converted.Parts)-quotedMediaCount]
 	}
 	// Append "(profile) (link)" as the last line on the first part that
 	// carries text (caption parts included): visible text stays short,
@@ -378,7 +393,51 @@ func (tc *TwitterClient) convertFeedPostInBatch(ctx context.Context, portal *bri
 			}
 		}
 	}
+	// Inline quoted post: blockquote with quoted author + text on
+	// the first text part; quoted media parts follow as their own
+	// messages. A repost of a quote keeps both (the quote sits
+	// inside the reposted original's block).
+	if q := post.QuotedPost(); q != nil {
+		eff := q.EffectiveAuthor()
+		name := quotedAuthorName(eff)
+		for _, part := range converted.Parts {
+			c := part.Content
+			if c == nil || (c.Body == "" && !c.MsgType.IsMedia()) {
+				continue
+			}
+			header := "Quoted: " + name
+			c.Body += "\n> " + strings.ReplaceAll(eff.Text, "\n", "\n> ") + "\nQuoted from " + header
+			if c.FormattedBody != "" {
+				c.Format = event.FormatHTML
+				c.FormattedBody += "<blockquote>" + escapeFeedHTML(eff.Text) +
+					"<br>Quoted from " + escapeFeedHTML(name) + "</blockquote>"
+			}
+			break
+		}
+	}
+	if len(quotedParts) > 0 {
+		converted.Parts = append(converted.Parts, quotedParts...)
+	}
 	return converted, nil
+}
+
+// quotedAuthorName names a quoted post's author for the quote block.
+func quotedAuthorName(post *feed.Post) string {
+	if post == nil {
+		return ""
+	}
+	if post.Author != nil {
+		if post.Author.Name != "" {
+			return post.Author.Name
+		}
+		if post.Author.ScreenName != "" {
+			return "@" + post.Author.ScreenName
+		}
+	}
+	if post.AuthorID != "" {
+		return post.AuthorID
+	}
+	return ""
 }
 
 func escapeFeedHTML(s string) string { return html.EscapeString(s) }

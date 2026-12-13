@@ -289,9 +289,7 @@ func parseTweetResult(res gjson.Result) *Post {
 	if quoted := res.Get("quoted_status_result.result"); quoted.Exists() {
 		if q := parseTweetResult(quoted); q != nil {
 			post.QuotedID = q.ID
-			// Quoted ids are carried for permalink/reference use; the
-			// quoted body itself is rendered via link preview by the
-			// converter when present in entities.
+			post.Quoted = q
 		}
 	}
 	// Retweet unwrapping: legacy.retweeted_status_result holds the original.
@@ -449,6 +447,9 @@ func AuthorUsers(posts []*Post) map[string]*types.User {
 		}
 		if p != nil && p.RepostOf != nil && p.RepostOf.Author != nil && p.RepostOf.AuthorID != "" {
 			out[p.RepostOf.AuthorID] = p.RepostOf.Author
+		}
+		if p != nil && p.Quoted != nil && p.Quoted.Author != nil && p.Quoted.AuthorID != "" {
+			out[p.Quoted.AuthorID] = p.Quoted.Author
 		}
 	}
 	return out
