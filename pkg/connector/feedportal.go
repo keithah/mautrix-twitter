@@ -518,7 +518,11 @@ func (tc *TwitterClient) feedFetchMessages(ctx context.Context, params bridgev2.
 	// page's oldest post is at/below the old watermark (coverage).
 	if params.Forward && len(posts) > 0 {
 		oldWM := watermarkOf(&tc.feedVarsLock, fm)
-		if oldWM != "" && compareTweetIDs(oldestPostID(posts), oldWM) > 0 {
+		// Coverage is proven by ordinary entries only, exactly as
+		// in the live collector: a bundled thread root below the
+		// watermark must not let this page commit past an
+		// unfetched interval above it.
+		if oldWM != "" && !pageCoversWatermark(page.Posts, oldWM) {
 			newestOK = oldWM
 		}
 	}
@@ -551,9 +555,14 @@ func (tc *TwitterClient) feedFetchMessages(ctx context.Context, params bridgev2.
 			changed = true
 		}
 		if changed {
-			if err := portal.Save(ctx); err != nil {
-				log.Warn().Err(err).Msg("Failed to save feed poll state")
-			}
+			// Save marshals live metadata (RetryOrigins included):
+			// hold feedVarsLock across it so a concurrent poll
+			// retry write cannot race the marshal.
+			withFeedVarsLock(&tc.feedVarsLock, func() {
+				if err := portal.Save(ctx); err != nil {
+					log.Warn().Err(err).Msg("Failed to save feed poll state")
+				}
+			})
 		}
 	}
 
@@ -580,9 +589,11 @@ func (tc *TwitterClient) noteFeedError(ctx context.Context, portal *bridgev2.Por
 		return
 	}
 	setLastError(&tc.feedVarsLock, fm, err.Error())
-	if saveErr := portal.Save(ctx); saveErr != nil {
-		zerolog.Ctx(ctx).Warn().Err(saveErr).Msg("Failed to save feed error state")
-	}
+	withFeedVarsLock(&tc.feedVarsLock, func() {
+		if saveErr := portal.Save(ctx); saveErr != nil {
+			zerolog.Ctx(ctx).Warn().Err(saveErr).Msg("Failed to save feed error state")
+		}
+	})
 }
 
 // feedChatInfo builds static room info for a feed portal.

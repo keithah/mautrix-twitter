@@ -247,11 +247,11 @@ func parseTweetResult(res gjson.Result) *Post {
 			post.Media = append(post.Media, &ext.Media[i])
 		}
 	}
-	if usingNoteText {
-		for _, media := range post.Media {
-			media.Indices = nil
-		}
-	}
+	// Media from the note entity_set keeps its indices: they point
+	// into the note text and locate the attachment link the
+	// converter removes. Legacy/extended paths cleared theirs
+	// above (preview coordinates).
+	_ = usingNoteText
 	if rp := res.Get("core.user_results.result.relationship_perspectives.following"); rp.Exists() && rp.Type == gjson.True {
 		following := true
 		post.AuthorFollowing = &following

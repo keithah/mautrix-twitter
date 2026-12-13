@@ -89,6 +89,11 @@ type FeedPortalMetadata struct {
 	// of starting at the head. Cleared when the gap is covered.
 	PendingCursor     string `json:"pending_cursor,omitempty"`
 	PendingStopBefore string `json:"pending_stop_before,omitempty"`
+	// PendingActive marks an in-flight catch-up even when both
+	// fields are empty (capped first seed: origin "" + stop "").
+	// Without it a restart cannot distinguish "seed in progress"
+	// from "no pending scan" and skips the pages below window 1.
+	PendingActive bool `json:"pending_active,omitempty"`
 	// BreakoutCheckpoint records a missed breakout range (lookup
 	// failure / roomless) to replay on a later healthy poll: the
 	// inclusive ID range [FromID, ToID] plus the timeline cursor to
@@ -462,6 +467,50 @@ func recordRetryContinuationLocked(locker retryLocker, fm *FeedPortalMetadata, i
 	locker.Lock()
 	defer locker.Unlock()
 	recordRetryContinuation(fm, id, bottomCursor)
+}
+
+// recordRetryContinuationIfOrigin advances a retry origin only
+// when it still equals the origin the scan started from; a newer
+// capture (backfill) wins over a stale scan's bottom cursor.
+func recordRetryContinuationIfOrigin(fm *FeedPortalMetadata, id, expectedOrigin, bottomCursor string) {
+	if fm == nil || id == "" {
+		return
+	}
+	if bottomCursor == "" {
+		// Exhausted stale scan: only clear if origin unchanged.
+		if retryOriginOf(fm, id) == expectedOrigin {
+			clearRetry(fm, id)
+		}
+		return
+	}
+	if !postIDInRetry(fm, id) {
+		return
+	}
+	if retryOriginOf(fm, id) != expectedOrigin {
+		return
+	}
+	recordRetryContinuation(fm, id, bottomCursor)
+}
+
+// recordRetryContinuationIfOriginLocked is the conditional
+// continuation under the shared retry lock.
+func recordRetryContinuationIfOriginLocked(locker retryLocker, fm *FeedPortalMetadata, id, expectedOrigin, bottomCursor string) {
+	if fm == nil || id == "" {
+		return
+	}
+	locker.Lock()
+	defer locker.Unlock()
+	recordRetryContinuationIfOrigin(fm, id, expectedOrigin, bottomCursor)
+}
+
+// withFeedVarsLock runs fn while holding the shared feed lock.
+// Portal Save marshals live metadata (RetryOrigins map included),
+// so saves that can race poll/backfill retry writers must hold
+// the same lock the writers use.
+func withFeedVarsLock(locker retryLocker, fn func()) {
+	locker.Lock()
+	defer locker.Unlock()
+	fn()
 }
 
 // matchesRange reports whether this checkpoint still represents the

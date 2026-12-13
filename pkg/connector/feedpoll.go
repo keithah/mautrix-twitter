@@ -53,14 +53,37 @@ type pollPageFetcher func(cursor string) (*feed.Page, error)
 type pollStopReason int
 
 const (
-	stopCaughtUp  pollStopReason = iota // reached the stop watermark
-	stopExhausted                       // final page, no next cursor (timeline end / empty)
-	stopCapMore                         // page cap hit with another page available
-	stopError                           // fetch failed (posts collected so far still returned)
+	stopCaughtUp       pollStopReason = iota // reached the stop watermark
+	stopExhausted                            // final page, no next cursor (timeline end / empty)
+	stopCapMore                              // page cap hit with another page available
+	stopError                                // fetch failed (posts collected so far still returned)
+	stopRepeatedCursor                       // bottom cursor repeated: no progress, NOT exhausted
 )
 
 func pollStopCompleted(reason pollStopReason) bool {
 	return reason == stopCaughtUp || reason == stopExhausted
+}
+
+// catchupPending reports whether a saved catch-up gap is active:
+// legacy cursor/stop fields, or the explicit active marker (which
+// covers the capped first-seed case where both fields are empty).
+func catchupPending(cursor, stop string, active bool) bool {
+	return active || cursor != "" || stop != ""
+}
+
+// pageCoversWatermark reports whether ordinary (non-bundled) posts
+// prove a scan reached the watermark. Bundled thread items are
+// excluded: an older bundled root proves nothing about coverage.
+func pageCoversWatermark(posts []*feed.Post, watermark string) bool {
+	if watermark == "" {
+		return false
+	}
+	for _, p := range posts {
+		if p != nil && !p.InThreadModule && compareTweetIDs(p.ID, watermark) <= 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // collectResult bundles a collector scan: posts (oldest-first), the
@@ -125,32 +148,22 @@ func collectPollPages(fetch pollPageFetcher, watermark string, maxPages int, sta
 		if page.BottomCursor != "" {
 			bottom = page.BottomCursor
 		}
-		// Caught up if this page already reaches the watermark.
-		// Bundled thread-module items are excluded: an older thread
-		// root bundled with newer posts proves nothing about scan
-		// coverage and would stop pagination before newer posts.
-		if watermark != "" {
-			reached := false
-			for _, p := range page.Posts {
-				if p != nil && !p.InThreadModule && compareTweetIDs(p.ID, watermark) <= 0 {
-					reached = true
-					break
-				}
-			}
-			if reached {
-				reason = stopCaughtUp
-				break
-			}
+		// Caught up if this page already reaches the watermark
+		// (ordinary posts only; bundled items excluded).
+		if watermark != "" && pageCoversWatermark(page.Posts, watermark) {
+			reason = stopCaughtUp
+			break
 		}
-		if page.BottomCursor == "" || page.BottomCursor == cursor {
-			// No (new) cursor: timeline exhausted at this page, or
-			// the server repeated a cursor. Either way resuming from
-			// here would re-fetch this same page forever.
-			if page.BottomCursor == "" {
-				reason = stopExhausted
-			} else {
-				reason = stopExhausted
-			}
+		if page.BottomCursor == "" {
+			// Genuinely terminal page: no next cursor available.
+			reason = stopExhausted
+			break
+		}
+		if page.BottomCursor == cursor {
+			// Server repeated our cursor: no progress, but the gap
+			// is NOT proven covered. Retain the resume point
+			// instead of clearing pending catch-up as exhausted.
+			reason = stopRepeatedCursor
 			break
 		}
 		if i == maxPages-1 {
@@ -505,9 +518,11 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 	// bottom cursor so the next poll resumes instead of losing the gap.
 	prevWatermark := ""
 	pendingCursor, pendingStop := "", ""
+	pendingActive := false
+	errRevAtPollStart := errorRevisionLocked(&tc.feedVarsLock, feedMetaOf(home))
 	if fm := feedMetaOf(home); fm != nil {
 		prevWatermark = watermarkOf(&tc.feedVarsLock, fm)
-		pendingCursor, pendingStop = fm.PendingCursor, fm.PendingStopBefore
+		pendingCursor, pendingStop, pendingActive = fm.PendingCursor, fm.PendingStopBefore, fm.PendingActive
 		// Retry work is replayed in a separate bounded scan below.
 		// It must NOT hijack the main scan's start cursor: a
 		// permanently rejected post would otherwise pin every poll
@@ -520,9 +535,17 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 	// as pending state below instead of being lost.
 	stopBefore := prevWatermark
 	startCursor := ""
-	if pendingCursor != "" || pendingStop != "" {
+	if catchupPending(pendingCursor, pendingStop, pendingActive) {
 		stopBefore = pendingStop
 		startCursor = pendingCursor
+		// A resumed seed (empty stop) must keep the empty-stop
+		// delivery semantics below (completed=false while capped).
+		if pendingStop == "" && prevWatermark != "" {
+			// Legacy: empty stop with a watermark means resume
+			// toward head-of-gap; keep stopBefore empty only for
+			// true first-seed resumes (prevWatermark=="").
+			stopBefore = ""
+		}
 	}
 	// Breakout replay: if a previous poll missed breakout delivery
 	// (lookup failure / roomless), its checkpoint range may already
@@ -614,7 +637,8 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 			// after this poll's delivery + retry recording.
 			fmPre.PendingCursor = scan.OriginCursor
 			fmPre.PendingStopBefore = stopBefore
-			_ = home.Save(ctx)
+			fmPre.PendingActive = true
+			withFeedVarsLock(&tc.feedVarsLock, func() { _ = home.Save(ctx) })
 		}
 	}
 
@@ -807,6 +831,7 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 					return tc.fetchTimelinePage(ctx, 50, cursor)
 				}, job.origin, job.stop, maxPollCatchupPages)
 				if res.FetchErr != nil && len(res.Posts) == 0 {
+					setLastError(&tc.feedVarsLock, bm, res.FetchErr.Error())
 					continue
 				}
 				// Capped window: deliver the retry IDs found in it
@@ -873,7 +898,7 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 					changedRetry := false
 					for _, id := range job.retryIDs {
 						if !found[id] {
-							recordRetryContinuationLocked(&tc.feedVarsLock, bm, id, res.BottomCursor)
+							recordRetryContinuationIfOriginLocked(&tc.feedVarsLock, bm, id, job.origin, res.BottomCursor)
 							changedRetry = true
 						}
 					}
@@ -973,7 +998,7 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 					settledWindow[id] = false
 				}
 			}
-			if windowFullySettled(replayPosts, settledWindow) {
+			if windowFullySettled(replayPosts, settledWindow) && fmR.BreakoutCheckpoint.matchesRange(replayRangeFrom, replayRangeTo, replayRangeCursor) {
 				fmR.BreakoutCheckpoint.Cursor = replayRes.BottomCursor
 			}
 		}
@@ -993,6 +1018,7 @@ afterHomeReplay:
 					return tc.fetchTimelinePage(ctx, 50, cursor)
 				}, origin, stop, maxPollCatchupPages)
 				if res.FetchErr != nil && len(res.Posts) == 0 {
+					setLastError(&tc.feedVarsLock, feedMetaOf(home), res.FetchErr.Error())
 					continue
 				}
 				tc.cacheFeedAuthors(res.Posts)
@@ -1025,7 +1051,7 @@ afterHomeReplay:
 					changedRetry := false
 					for _, id := range ids {
 						if !found[id] {
-							recordRetryContinuationLocked(&tc.feedVarsLock, feedMetaOf(home), id, res.BottomCursor)
+							recordRetryContinuationIfOriginLocked(&tc.feedVarsLock, feedMetaOf(home), id, origin, res.BottomCursor)
 							changedRetry = true
 						}
 					}
@@ -1051,8 +1077,8 @@ afterHomeReplay:
 			// retry work resumes from its recorded page origin
 			// next poll (never from this scan's bottom cursor,
 			// which can point below the retried posts).
-			if fm.PendingCursor != "" || fm.PendingStopBefore != "" {
-				fm.PendingCursor, fm.PendingStopBefore = "", ""
+			if fm.PendingCursor != "" || fm.PendingStopBefore != "" || fm.PendingActive {
+				fm.PendingCursor, fm.PendingStopBefore, fm.PendingActive = "", "", false
 				changed = true
 			}
 		} else if page.BottomCursor != "" {
@@ -1077,8 +1103,7 @@ afterHomeReplay:
 			fm.BreakoutCheckpoint = nil
 			changed = true
 		}
-		if fetchErr == nil && !skipBreakouts && lastErrorOf(&tc.feedVarsLock, fm) != "" {
-			setLastError(&tc.feedVarsLock, fm, "")
+		if fetchErr == nil && !skipBreakouts && clearLastErrorIfRevision(&tc.feedVarsLock, fm, errRevAtPollStart) {
 			changed = true
 		}
 		if changed {
