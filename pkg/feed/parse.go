@@ -75,6 +75,10 @@ func parseEntry(entry gjson.Result, page *Page) {
 		page.TopCursor = content.Get("value").String()
 		return
 	}
+	if content.Get("entryType").String() == "TimelineTimelineModule" {
+		parseThreadModule(entryID, content, page)
+		return
+	}
 	if content.Get("entryType").String() != "TimelineTimelineItem" {
 		return
 	}
@@ -88,6 +92,55 @@ func parseEntry(entry gjson.Result, page *Page) {
 	post := parseTweetResult(itemContent.Get("tweet_results.result"))
 	if post != nil {
 		page.Posts = append(page.Posts, post)
+	}
+}
+
+// parseThreadModule handles a TimelineTimelineModule entry: X's bundled
+// thread/conversation. Items are ordered oldest-first (root first) and
+// linked via in_reply_to. Promoted items are dropped; a module whose
+// entryId marks it promoted is dropped whole. Each surviving post gets
+// ConversationID (the module root) and InThreadModule set.
+func parseThreadModule(entryID string, content gjson.Result, page *Page) {
+	if strings.Contains(entryID, "promoted") {
+		return // no ads, ever
+	}
+	items := content.Get("items")
+	if !items.Exists() {
+		return
+	}
+	var posts []*Post
+	for _, item := range items.Array() {
+		ic := item.Get("item.itemContent")
+		if !ic.Exists() || ic.Get("itemType").String() != "TimelineTweet" {
+			continue
+		}
+		if ic.Get("tweetDisplayType").String() == "Promoted" {
+			continue
+		}
+		p := parseTweetResult(ic.Get("tweet_results.result"))
+		if p != nil {
+			posts = append(posts, p)
+		}
+	}
+	if len(posts) == 0 {
+		return
+	}
+	// Module root: entryId "home-conversation-<rootID>" when present,
+	// else the first item's conversation id, else first post id.
+	rootID := ""
+	if idx := strings.LastIndex(entryID, "-"); idx >= 0 {
+		rootID = entryID[idx+1:]
+	}
+	if rootID == "" {
+		rootID = posts[0].ConversationID
+	}
+	if rootID == "" {
+		rootID = posts[0].ID
+	}
+	for _, p := range posts {
+		p.ConversationID = rootID
+		p.InThreadModule = true
+		page.Posts = append(page.Posts, p)
 	}
 }
 
@@ -121,11 +174,12 @@ func parseTweetResult(res gjson.Result) *Post {
 	}
 
 	post := &Post{
-		ID:        idStr,
-		AuthorID:  authorID,
-		Author:    author,
-		Text:      legacy.Get("full_text").String(),
-		Permalink: PermalinkFor(screenName, idStr),
+		ID:             idStr,
+		AuthorID:       authorID,
+		Author:         author,
+		Text:           legacy.Get("full_text").String(),
+		Permalink:      PermalinkFor(screenName, idStr),
+		ConversationID: legacy.Get("conversation_id_str").String(),
 	}
 	if rp := res.Get("core.user_results.result.relationship_perspectives.following"); rp.Exists() && rp.Type == gjson.True {
 		following := true

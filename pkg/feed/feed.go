@@ -43,6 +43,15 @@ type Post struct {
 	QuotedID  string // quoted tweet id, if any
 	ReplyToID string
 
+	// ConversationID is the X conversation (thread) root id. For posts
+	// inside a TimelineTimelineModule it is the module's root; for
+	// standalone posts it equals the post's own id.
+	ConversationID string
+	// InThreadModule marks posts that arrived inside a thread bundle,
+	// so connector threading applies only to them (standalone posts
+	// keep today's flat rendering).
+	InThreadModule bool
+
 	// AuthorFollowing is whether the login follows the effective author,
 	// from relationship_perspectives.following in the GraphQL payload.
 	// nil = unknown (flag absent); posts with unknown authors are kept

@@ -163,6 +163,15 @@ func (tc *TwitterClient) convertFeedPost(ctx context.Context, portal *bridgev2.P
 	if converted == nil || len(converted.Parts) == 0 {
 		return nil, fmt.Errorf("feed conversion produced no parts for post %s", post.ID)
 	}
+	// Thread context: posts inside a TimelineTimelineModule (and not the
+	// root itself) thread under the conversation root, so Beeper shows
+	// the continuation in a thread pane instead of a lone fragment.
+	// convertToMatrix already set ReplyTo from ReplyData when the post
+	// is a reply; ThreadRoot additionally groups the whole bundle.
+	if post.InThreadModule && post.ConversationID != "" && post.ConversationID != post.ID {
+		root := networkid.MessageID(post.ConversationID)
+		converted.ThreadRoot = &root
+	}
 	// Append "(profile) (link)" as the last line on the first part that
 	// carries text (caption parts included): visible text stays short,
 	// the hrefs point at the author's profile and the post itself.

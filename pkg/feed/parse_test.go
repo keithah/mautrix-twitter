@@ -131,3 +131,31 @@ func TestOnlyFollowedFilter(t *testing.T) {
 		t.Fatalf("default filter dropped posts: %d of %d", len(all), len(posts))
 	}
 }
+
+func TestParseThreadModule(t *testing.T) {
+	body := []byte(`{"data":{"home":{"home_timeline_urt":{"instructions":[{"type":"TimelineAddEntries","entries":[` +
+		`{"entryId":"home-conversation-500","content":{"entryType":"TimelineTimelineModule","items":[` +
+		`{"item":{"itemContent":{"itemType":"TimelineTweet","tweet_results":{"result":{"__typename":"Tweet","rest_id":"500","legacy":{"id_str":"500","full_text":"root post","created_at":"Wed Dec 10 10:00:00 +0000 2026","user_id_str":"42","conversation_id_str":"500"},"core":{"user_results":{"result":{"rest_id":"42","legacy":{"id_str":"42","name":"Alice","screen_name":"alice"}}}}}}}}},` +
+		`{"item":{"itemContent":{"itemType":"TimelineTweet","tweet_results":{"result":{"__typename":"Tweet","rest_id":"501","legacy":{"id_str":"501","full_text":"thread reply","created_at":"Wed Dec 10 10:01:00 +0000 2026","user_id_str":"42","conversation_id_str":"500","in_reply_to_status_id_str":"500"},"core":{"user_results":{"result":{"rest_id":"42","legacy":{"id_str":"42","name":"Alice","screen_name":"alice"}}}}}}}}}` +
+		`]}}` +
+		`]}]}}}}`)
+	page, err := ParseTimelinePage(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Posts) != 2 {
+		t.Fatalf("posts = %d, want 2 (module items): %+v", len(page.Posts), page.Posts)
+	}
+	root, reply := page.Posts[0], page.Posts[1]
+	if root.ID != "500" || reply.ID != "501" {
+		t.Fatalf("order wrong: %q, %q", root.ID, reply.ID)
+	}
+	for _, p := range page.Posts {
+		if !p.InThreadModule || p.ConversationID != "500" {
+			t.Fatalf("thread fields wrong for %s: inModule=%v conv=%q", p.ID, p.InThreadModule, p.ConversationID)
+		}
+	}
+	if !reply.IsReply || reply.ReplyToID != "500" {
+		t.Fatalf("reply link wrong: isReply=%v replyTo=%q", reply.IsReply, reply.ReplyToID)
+	}
+}

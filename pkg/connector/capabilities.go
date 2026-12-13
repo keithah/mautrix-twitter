@@ -220,9 +220,11 @@ func initCaps() {
 
 	// Feed rooms: fully supported reading, but no message-request flow,
 	// no edits/deletes/disappearing timers, and no member management —
-	// the bridge (bot + ghosts) owns membership.
+	// the bridge (bot + ghosts) owns membership. Threads are supported
+	// so TimelineTimelineModule bundles group under their X root.
 	feedCaps = ptr.Clone(groupCaps)
 	feedCaps.ID += "+feed"
+	feedCaps.Thread = event.CapLevelFullySupported
 	feedCaps.MessageRequest = nil
 	feedCaps.Edit = event.CapLevelRejected
 	feedCaps.Delete = event.CapLevelRejected
