@@ -176,3 +176,31 @@ func TestParseThreadModuleWrongSuffixRootsByReplyLink(t *testing.T) {
 		}
 	}
 }
+
+// TestModuleRootIDFallbacks pins the cycle/truncated-head cases:
+// every item replies to another in-bundle item (cycle) or the
+// head replies outside the bundle (truncated) — the walk must
+// return "" for a cycle and the outside-replying head otherwise.
+func TestModuleRootIDFallbacks(t *testing.T) {
+	cycle := []*Post{
+		{ID: "1", ReplyToID: "2"},
+		{ID: "2", ReplyToID: "1"},
+	}
+	if got := moduleRootID(cycle); got != "" {
+		t.Fatalf("cycle root = %q, want empty", got)
+	}
+	truncated := []*Post{
+		{ID: "10", ReplyToID: "99"}, // parent 99 not in bundle
+		{ID: "11", ReplyToID: "10"},
+	}
+	if got := moduleRootID(truncated); got != "10" {
+		t.Fatalf("truncated-head root = %q, want 10", got)
+	}
+	selfReply := []*Post{
+		{ID: "20", ReplyToID: "20"},
+		{ID: "21", ReplyToID: "20"},
+	}
+	if got := moduleRootID(selfReply); got == "21" {
+		t.Fatal("self-replying head must not resolve to its child")
+	}
+}

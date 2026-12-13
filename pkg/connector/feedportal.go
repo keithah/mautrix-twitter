@@ -59,12 +59,11 @@ func feedMessageID(portalID string, tweetID string) networkid.MessageID {
 	return networkid.MessageID(portalID + "/" + tweetID)
 }
 
-// feedThreadRootID resolves a conversation root tweet ID to the message ID
-// it has in this portal (bare ID for a root post in home, scoped otherwise).
 // threadRootResolvable reports whether a conversation root tweet will
-// exist as a message in this portal: always true for home (bare-ID
-// identity), otherwise only when the root is already stored here or
-// is part of the current conversion batch.
+// exist as a message in this portal: only when it is already stored
+// here or part of the current conversion batch (home included: home's
+// filter can drop a root while keeping its module reply, and threading
+// under a phantom root must not happen there either).
 func (tc *TwitterClient) threadRootResolvable(ctx context.Context, portal *bridgev2.Portal, rootID string, batch map[string]networkid.MessageID) bool {
 	// Home included: a bare-ID root only resolves if the room actually
 	// contains it (stored or in this batch). Home's filter can drop a
@@ -80,8 +79,8 @@ func (tc *TwitterClient) threadRootResolvable(ctx context.Context, portal *bridg
 	return err == nil && msg != nil
 }
 
-// threadRootResolvable is the pure core used by tests: home always
-// resolves; breakouts resolve only via batch or stored presence.
+// threadRootResolvable is the pure core used by tests: a root
+// resolves only via batch or stored presence.
 func threadRootResolvable(portalID, rootID string, batch map[string]bool, stored bool) bool {
 	_ = portalID
 	if batch != nil && batch[rootID] {
@@ -455,6 +454,48 @@ func threadRootFor(post *feed.Post) string {
 	return ""
 }
 
+// resolveThreadRoot decides the thread root message ID for a post and
+// whether it should thread at all. Module replies thread under the
+// conversation root when it resolves in this room (stored here or in
+// the current batch). Lone replies thread under their parent only
+// when the parent resolves as a root; a parent already threaded under
+// another root resolves through to that ultimate root (Matrix threads
+// cannot nest). Anything else returns ok=false: the reply relation
+// and the parent-quote fallback carry the context instead.
+func (tc *TwitterClient) resolveThreadRoot(ctx context.Context, portal *bridgev2.Portal, post *feed.Post, batch map[string]networkid.MessageID) (networkid.MessageID, bool) {
+	rootID := threadRootFor(post)
+	if rootID == "" || !threadRootDecision(post.InThreadModule, post.ConversationID, post.ID, post.ReplyToID, true) {
+		return "", false
+	}
+	if !post.InThreadModule {
+		// Lone reply: if the parent is itself threaded in this room,
+		// thread under the parent's ultimate root instead of nesting
+		// a thread inside a thread.
+		if parent := tc.storedThreadRoot(ctx, portal, rootID); parent != "" {
+			rootID = parent
+		}
+	}
+	if !tc.threadRootResolvable(ctx, portal, rootID, batch) {
+		return "", false
+	}
+	return feedThreadRootID(string(portal.PortalKey.ID), rootID, ""), true
+}
+
+// storedThreadRoot returns the ultimate thread root tweet ID recorded
+// for a stored message in this portal, or "" when the message is not
+// stored here or is itself a root.
+func (tc *TwitterClient) storedThreadRoot(ctx context.Context, portal *bridgev2.Portal, tweetID string) string {
+	local := feedMessageID(string(portal.PortalKey.ID), tweetID)
+	msg, err := tc.connector.br.DB.Message.GetFirstPartByID(ctx, portal.Receiver, local)
+	if err != nil || msg == nil {
+		return ""
+	}
+	if msg.ThreadRoot == "" {
+		return ""
+	}
+	return bareTweetID(string(msg.ThreadRoot))
+}
+
 // convertFeedPost converts one post through the shared DM conversion path.
 // Attachment download/re-host happens inside twitterAttachmentToMatrix.
 // conversionDeadlineErr reports the per-post conversion deadline:
@@ -523,18 +564,18 @@ func (tc *TwitterClient) convertFeedPostInBatch(ctx context.Context, portal *bri
 	// Thread context: posts inside a TimelineTimelineModule (and not the
 	// root itself) thread under the conversation root, so Beeper shows
 	// the continuation in a thread pane instead of a lone fragment.
-	// ThreadRoot is set unconditionally on the decision: bridgev2's
-	// getRelationMeta fabricates a deterministic MXID for a root that
-	// is not stored yet (and Beeper renders dangling-root threads),
-	// and the root normally lands in the same poll batch anyway.
-	// The previous resolvability gate (stored-or-in-batch) left fresh
-	// module replies flat because the async queue had not stored the
-	// root when the reply converted. The reply relation above still
+	// ThreadRoot is set only when the root will exist in this room
+	// (stored here or converted earlier in this batch): a module root
+	// dropped by this room's filter, or a breakout reply under
+	// someone else's root, must not fabricate a phantom thread. Lone
+	// replies resolve through a threaded parent to its ultimate root
+	// (Matrix threads cannot nest), and thread only when that root
+	// resolves; otherwise the reply relation + parent-quote fallback
+	// below carries the context. The reply relation above still
 	// applies for non-threaded replies.
 	threaded := false
-	if rootID := threadRootFor(post); rootID != "" && threadRootDecision(post.InThreadModule, post.ConversationID, post.ID, post.ReplyToID, true) {
-		root := feedThreadRootID(string(portal.PortalKey.ID), rootID, "")
-		converted.ThreadRoot = &root
+	if rootID, ok := tc.resolveThreadRoot(ctx, portal, post, batch); ok {
+		converted.ThreadRoot = &rootID
 		threaded = true
 	}
 	// Detach quoted-media parts (the tail convertToMatrix appended)
@@ -573,13 +614,29 @@ func (tc *TwitterClient) convertFeedPostInBatch(ctx context.Context, portal *bri
 		// quote would masquerade as that image's caption. The
 		// quoted media parts (appended below) carry their own
 		// context line instead.
+		quoteBody := "\n> " + strings.ReplaceAll(eff.Text, "\n", "\n> ") + "\nQuoted from " + name
+		quoteHTML := "<blockquote>" + strings.ReplaceAll(escapeFeedHTML(eff.Text), "\n", "<br>") +
+			"<br>Quoted from " + escapeFeedHTML(name) + "</blockquote>"
 		if c := firstTextPart(converted.Parts); c != nil && c.MsgType == event.MsgText {
-			c.Body += "\n> " + strings.ReplaceAll(eff.Text, "\n", "\n> ") + "\nQuoted from " + name
+			c.Body += quoteBody
 			if c.FormattedBody != "" {
 				c.Format = event.FormatHTML
-				c.FormattedBody += "<blockquote>" + strings.ReplaceAll(escapeFeedHTML(eff.Text), "\n", "<br>") +
-					"<br>Quoted from " + escapeFeedHTML(name) + "</blockquote>"
+				c.FormattedBody += quoteHTML
 			}
+		} else if len(converted.Parts) > 0 {
+			// Media-only outer post: the first text-bearing part is a
+			// media caption, and appending there would masquerade the
+			// quote as that image's caption. Prepend a text part
+			// carrying the quote above the media instead.
+			converted.Parts = append([]*bridgev2.ConvertedMessagePart{{
+				Type: event.EventMessage,
+				Content: &event.MessageEventContent{
+					MsgType:       event.MsgText,
+					Body:          strings.TrimPrefix(quoteBody, "\n"),
+					Format:        event.FormatHTML,
+					FormattedBody: quoteHTML,
+				},
+			}}, converted.Parts...)
 		}
 	}
 	// Append "(profile) (link)" as the last line on the first part that
@@ -1027,6 +1084,15 @@ func (tc *TwitterClient) feedChatInfo(portal *bridgev2.Portal) *bridgev2.ChatInf
 	if v := tc.feedVariables(portal); v != nil {
 		for _, id := range v.BlockedUsers {
 			blocked[id] = true
+			// Block entries may be @screen_name handles (that is how
+			// `feed set blocked_users @user` is typed): resolve them
+			// against the warmed cache so the roster exclusion matches
+			// the delivery filter, which compares numeric IDs.
+			if strings.HasPrefix(id, "@") {
+				if uid, _ := tc.lookupUserIDByScreenName(strings.TrimPrefix(id, "@")); uid != "" {
+					blocked[uid] = true
+				}
+			}
 		}
 	}
 	for _, authorID := range seen {

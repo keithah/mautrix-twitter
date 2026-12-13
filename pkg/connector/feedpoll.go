@@ -1204,47 +1204,54 @@ afterHomeReplay:
 	// in the gap are delivered oldest-first before newer head posts.
 	fm := feedMetaOf(home)
 	if fm != nil {
+		// All pending/checkpoint mutations and the save happen
+		// under one feedVarsLock hold: the snapshot reads above take
+		// it, and bare writes here raced the management-room setters
+		// and concurrent Save marshals. clearLastErrorIfRevision
+		// takes the lock itself, so it runs before the hold.
 		changed := false
-		if completed {
-			// Scan finished. Pending catch-up state clears; any
-			// retry work resumes from its recorded page origin
-			// next poll (never from this scan's bottom cursor,
-			// which can point below the retried posts).
-			if fm.PendingCursor != "" || fm.PendingStopBefore != "" || fm.PendingActive {
-				fm.PendingCursor, fm.PendingStopBefore, fm.PendingActive = "", "", false
-				changed = true
-			}
-		} else if page.BottomCursor != "" {
-			if fm.PendingCursor != page.BottomCursor {
-				fm.PendingCursor = page.BottomCursor
-				changed = true
-			}
-			if fm.PendingStopBefore != stopBefore {
-				fm.PendingStopBefore = stopBefore
-				changed = true
-			}
-		}
-		// NOTE: LastBottomCursor is deliberately NOT overwritten here.
-		// It is only a seed for a cursorless first scroll-up; bridgev2's
-		// backfill task carries the durable cursor after that. Writing
-		// head-page cursors here would reset an in-progress scroll
-		// position back to the head on the next poll. Scroll-back via
-		// feedFetchMessages maintains it (in CompleteCallback).
-		if !skipBreakouts && fm.BreakoutCheckpoint != nil && !fm.BreakoutCheckpoint.needsReplay() {
-			// Replay covered the missed range (or there was none):
-			// only now is it safe to clear the checkpoint.
-			fm.BreakoutCheckpoint = nil
-			changed = true
-		}
 		if fetchErr == nil && !skipBreakouts && clearLastErrorIfRevision(&tc.feedVarsLock, fm, errRevAtPollStart) {
 			changed = true
 		}
-		if changed {
-			var saveErr error
-			withFeedVarsLock(&tc.feedVarsLock, func() { saveErr = home.Save(ctx) })
-			if saveErr != nil {
-				log.Warn().Err(saveErr).Msg("Failed to save feed poll state")
+		var saveErr error
+		withFeedVarsLock(&tc.feedVarsLock, func() {
+			if completed {
+				// Scan finished. Pending catch-up state clears; any
+				// retry work resumes from its recorded page origin
+				// next poll (never from this scan's bottom cursor,
+				// which can point below the retried posts).
+				if fm.PendingCursor != "" || fm.PendingStopBefore != "" || fm.PendingActive {
+					fm.PendingCursor, fm.PendingStopBefore, fm.PendingActive = "", "", false
+					changed = true
+				}
+			} else if page.BottomCursor != "" {
+				if fm.PendingCursor != page.BottomCursor {
+					fm.PendingCursor = page.BottomCursor
+					changed = true
+				}
+				if fm.PendingStopBefore != stopBefore {
+					fm.PendingStopBefore = stopBefore
+					changed = true
+				}
 			}
+			// NOTE: LastBottomCursor is deliberately NOT overwritten here.
+			// It is only a seed for a cursorless first scroll-up; bridgev2's
+			// backfill task carries the durable cursor after that. Writing
+			// head-page cursors here would reset an in-progress scroll
+			// position back to the head on the next poll. Scroll-back via
+			// feedFetchMessages maintains it (in CompleteCallback).
+			if !skipBreakouts && fm.BreakoutCheckpoint != nil && !fm.BreakoutCheckpoint.needsReplay() {
+				// Replay covered the missed range (or there was none):
+				// only now is it safe to clear the checkpoint.
+				fm.BreakoutCheckpoint = nil
+				changed = true
+			}
+			if changed {
+				saveErr = home.Save(ctx)
+			}
+		})
+		if saveErr != nil {
+			log.Warn().Err(saveErr).Msg("Failed to save feed poll state")
 		}
 	}
 }
@@ -1802,9 +1809,21 @@ func replyFeedVars(ce *commands.Event, tc *TwitterClient) {
 		ce.Reply("Feed home portal unavailable: %v", err)
 		return
 	}
+	// `feed vars --room @user|home` shows that room's variables (the
+	// same selector `feed set` accepts); plain `feed vars` shows home.
+	if len(ce.Args) >= 3 && strings.EqualFold(ce.Args[1], "--room") {
+		roomSel := strings.ToLower(ce.Args[2])
+		if roomSel != "home" {
+			home, err = tc.resolveFeedBreakoutPortal(ce.Ctx, roomSel)
+			if err != nil {
+				ce.Reply("Breakout room %q not found: %v", roomSel, err)
+				return
+			}
+		}
+	}
 	v := tc.feedVariables(home)
 	var b strings.Builder
-	b.WriteString("**X Home room variables**\n\n")
+	b.WriteString(fmt.Sprintf("**X %s room variables**\n\n", home.PortalKey.ID))
 	b.WriteString(fmt.Sprintf("* blocked_users: `%s`\n", joinOrDash(v.BlockedUsers)))
 	b.WriteString(fmt.Sprintf("* blocked_keywords: `%s`\n", joinOrDash(v.BlockedKeywords)))
 	b.WriteString(fmt.Sprintf("* include_replies: `%s`\n", boolPtrStr(v.IncludeReplies, "true (default)")))

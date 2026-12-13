@@ -10,7 +10,7 @@ Make bridged X posts read like posts, not chat fragments:
 1. ~~Every message starts with a header line~~ — removed 2026-12-13 (Beeper shows sender + timestamp above each bubble; in-body header duplicated them). No `(Twitter)` suffix in feed message bodies.
 2. Every reply shows the post it replies to:
    - parent present in this room → the reply is threaded under it (click opens Beeper's thread pane with the replies we already delivered);
-   - parent absent (other author, filtered, breakout) → the parent post is quoted inline at the top of the reply (author, text, link);
+   - parent absent (other author, filtered, breakout) → the parent post is quoted inline at the top of the reply (author, text, link). Threading is gated on the root resolving in-room (stored or same batch) — a lone reply threads under its parent's ultimate root when that resolves, else reply relation + this inline quote. (Amended 2026-12-13: the brief unconditional-threading experiment fabricated phantom roots and suppressed this fallback; see rendering-change 3 below.);
    - parent payload unavailable → `Replying to @handle` + link fallback.
 3. Quote-tweets keep the shipped blockquote; reposts keep `Forwarded by`; media rendering unchanged. All three decorations compose (parent → text → quote → (profile)/(link) → Forwarded-by).
 

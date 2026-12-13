@@ -11,6 +11,7 @@ package connector
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -333,10 +334,13 @@ func TestRecordSeenAuthorLocked(t *testing.T) {
 		t.Fatalf("seen = %v, want [a b]", fm.SeenAuthors)
 	}
 	for i := 0; i < seenAuthorCap+10; i++ {
-		recordSeenAuthorLocked(fm, "x")
+		recordSeenAuthorLocked(fm, fmt.Sprintf("u%d", i))
 	}
-	if len(fm.SeenAuthors) > seenAuthorCap {
-		t.Fatalf("seen len %d exceeds cap %d", len(fm.SeenAuthors), seenAuthorCap)
+	if len(fm.SeenAuthors) != seenAuthorCap {
+		t.Fatalf("seen len %d, want exactly cap %d after overflow", len(fm.SeenAuthors), seenAuthorCap)
+	}
+	if fm.SeenAuthors[0] != fmt.Sprintf("u%d", seenAuthorCap+9) {
+		t.Fatalf("newest author must be at front, got %q", fm.SeenAuthors[0])
 	}
 	recordSeenAuthorLocked(fm, "")
 	if len(fm.SeenAuthors) == 0 || fm.SeenAuthors[0] == "" {
