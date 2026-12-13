@@ -1302,6 +1302,11 @@ func (tc *TwitterClient) isXChatConversationTrusted(ctx context.Context, convers
 }
 
 func (tc *TwitterClient) HandleMatrixAcceptMessageRequest(ctx context.Context, msg *bridgev2.MatrixAcceptMessageRequest) error {
+	if IsFeedPortalID(msg.Portal.ID) {
+		// Feed rooms are not X conversations; accepting one must never call
+		// the DM accept endpoint. The room is a normal group room.
+		return nil
+	}
 	var err error
 	conversationID := ParsePortalID(msg.Portal.ID)
 	meta, _ := msg.Portal.Metadata.(*PortalMetadata)

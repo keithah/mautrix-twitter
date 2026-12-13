@@ -21,6 +21,10 @@ import (
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
+	"maunium.net/go/mautrix/event"
+	"maunium.net/go/mautrix/id"
+
+	"go.mau.fi/util/ptr"
 
 	"go.mau.fi/mautrix-twitter/pkg/feed"
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow"
@@ -303,15 +307,31 @@ func (tc *TwitterClient) feedChatInfo(portal *bridgev2.Portal) *bridgev2.ChatInf
 		topic = "Posts by this author from your X home timeline (no ads)."
 	}
 	roomType := database.RoomTypeDefault
+	xIcon := id.ContentURIString("mxc://maunium.net/kbYtMeRPvXehbHXZtvOnUcyu")
+	if !tc.connector.Config.X {
+		xIcon = id.ContentURIString("mxc://maunium.net/HVHcnusJkQcpVcsVGZRELLCn")
+	}
+	// Feed rooms are normal group rooms, not DM message requests. Include
+	// the login owner as a member so bridgev2 invites/joins them at creation
+	// instead of leaving them as a pending invite named after the user.
+	members := bridgev2.ChatMemberMap{}
+	if tc.userLogin != nil {
+		members.Set(bridgev2.ChatMember{
+			EventSender: bridgev2.EventSender{IsFromMe: true},
+			Membership:  event.MembershipJoin,
+		})
+	}
 	return &bridgev2.ChatInfo{
 		Name:       &name,
+		Avatar:     &xIcon,
 		Topic:      &topic,
 		Type:       &roomType,
 		CanBackfill: true,
+		MessageRequest: ptr.Ptr(false),
 		Members: &bridgev2.ChatMemberList{
 			IsFull:           false,
-			TotalMemberCount: 0,
-			MemberMap:        bridgev2.ChatMemberMap{},
+			TotalMemberCount: 1,
+			MemberMap:        members,
 		},
 		UserLocal: &bridgev2.UserLocalPortalInfo{},
 	}
