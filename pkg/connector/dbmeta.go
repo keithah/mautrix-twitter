@@ -70,6 +70,33 @@ type PortalMetadata struct {
 // FeedPortalMetadata is stored on feed portals: room variables plus poll
 // state. Kept separate from DM fields so feed portals never look like
 // XChat conversations.
+// seenAuthorCap bounds per-room seen-author tracking (most recent
+// wins). Feed rooms converge toward a few hundred active authors;
+// the member list stays partial regardless, so pruning only trims
+// reconciliation work, never ejects anyone.
+const seenAuthorCap = 512
+
+// recordSeenAuthorLocked adds authorID to the room's seen set under
+// the feed lock (callers hold feedVarsLock). Most-recent-first.
+func recordSeenAuthorLocked(fm *FeedPortalMetadata, authorID string) {
+	if fm == nil || authorID == "" {
+		return
+	}
+	for i, id := range fm.SeenAuthors {
+		if id == authorID {
+			if i > 0 {
+				copy(fm.SeenAuthors[1:i+1], fm.SeenAuthors[:i])
+				fm.SeenAuthors[0] = authorID
+			}
+			return
+		}
+	}
+	fm.SeenAuthors = append([]string{authorID}, fm.SeenAuthors...)
+	if len(fm.SeenAuthors) > seenAuthorCap {
+		fm.SeenAuthors = fm.SeenAuthors[:seenAuthorCap]
+	}
+}
+
 type FeedPortalMetadata struct {
 	// Kind: "home" or "author".
 	Kind string `json:"kind,omitempty"`
@@ -94,6 +121,12 @@ type FeedPortalMetadata struct {
 	// Without it a restart cannot distinguish "seed in progress"
 	// from "no pending scan" and skips the pages below window 1.
 	PendingActive bool `json:"pending_active,omitempty"`
+	// SeenAuthors tracks author IDs actually delivered to this room
+	// (bounded, most-recent-first; pruned to seenAuthorCap). feedChatInfo
+	// lists ONLY these as members — the global user cache also holds
+	// DM contacts who must never appear in a feed room roster.
+	SeenAuthors []string `json:"seen_authors,omitempty"`
+
 	// BreakoutCheckpoint records a missed breakout range (lookup
 	// failure / roomless) to replay on a later healthy poll: the
 	// inclusive ID range [FromID, ToID] plus the timeline cursor to

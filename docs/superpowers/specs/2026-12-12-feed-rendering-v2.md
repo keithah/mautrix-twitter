@@ -32,7 +32,7 @@ Note honestly in the PR: case (2)'s stored-content lookup needs author+text from
 
 Per message, on the first text part (quoted-media parts detached/re-appended as today):
 
-1. **Header line first**: Body `Name (@handle) · <Mon 2 Jan 15:04>` — wait, exact format: `Name @handle · 10:17 AM` style is client-local; Body uses a stable `2 Jan 2006 15:04` UTC? Decision: Body header = `Name @handle · <RFC3339-ish "2006-01-02 15:04">`; HTML header = `<a href=profile>Name</a> <a href=profile>@handle</a> · HH:MM`. Keep one format function, tested.
+1. **Header line first**: Body and HTML header = `Name @handle · 2006-01-02 3:04 PM` in the bridge-local timezone (container TZ), 12-hour clock. HTML wraps name/handle in profile links. One format function, tested. (Superseded during implementation: UTC 24h → local 12h per Keith.)
    - Name resolution: `Author.Name` → `@ScreenName` → AuthorID (same chain as `quotedAuthorName`/`reposterDisplayName`; factor one helper `feedAuthorLabel(post) (name, handle)`).
    - For reposts the header shows the ORIGINAL author (sender identity today); the reposter remains in the `Forwarded by` line.
    - Media-only posts: header still rendered (text part may be the media caption part).

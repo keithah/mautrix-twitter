@@ -364,10 +364,6 @@ func parsePollIntervalValue(value string) (int, bool) {
 	return secs, true
 }
 
-// reposterDisplayName names the user who reposted post (for the
-// "Forwarded by" line): prefer the parsed author record on the
-// outer post, then @screen_name, then the raw numeric ID. Returns
-// "" for non-reposts so callers can skip the line entirely.
 // reposterCachedName returns the warmed-cache display name for a
 // reposter ID: Name, then @ScreenName, then "". Cache-only (no
 // fetch): the poll warm-up already backfilled authors before
@@ -383,20 +379,29 @@ func (tc *TwitterClient) reposterCachedName(id string) string {
 	return ""
 }
 
+// reposterDisplayName names the user who reposted post (for the
+// "Forwarded by" line): embedded record merged with the cached
+// name (cache beats handle-only), then @screen_name, then the
+// raw numeric ID. Returns "" for non-reposts.
 func reposterDisplayName(post *feed.Post, cachedName string) string {
 	if post == nil || !post.IsRepost {
 		return ""
 	}
+	// Merge rule: a cached display name beats an embedded
+	// handle-only record (same as feedAuthorLabelLookup).
+	name, handle := "", ""
 	if post.Author != nil {
-		if post.Author.Name != "" {
-			return post.Author.Name
-		}
-		if post.Author.ScreenName != "" {
-			return "@" + post.Author.ScreenName
-		}
+		name = post.Author.Name
+		handle = post.Author.ScreenName
 	}
-	if cachedName != "" {
-		return cachedName
+	if name == "" && cachedName != "" {
+		name = cachedName
+	}
+	if name != "" {
+		return name
+	}
+	if handle != "" {
+		return "@" + handle
 	}
 	if post.AuthorID != "" {
 		return post.AuthorID
@@ -672,13 +677,10 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 	// vs network failure must stay distinguishable in feed status).
 	fetchErr := scan.FetchErr
 	completed := pollStopCompleted(stopReason)
-	if stopBefore == "" && prevWatermark == "" {
-		// True first seed only: same rule as a watermarked scan
-		// (caught-up/exhausted complete; cap/error/repeated keep
-		// pending). A repeated cursor proves nothing about the
-		// remaining history.
-		completed = pollStopCompleted(stopReason)
-	}
+	// First seed (no stop, no watermark) uses the same completion
+	// rule: caught-up/exhausted complete; cap/error/repeated keep
+	// pending. A repeated cursor proves nothing about the
+	// remaining history.
 	if fetchErr != nil && len(posts) == 0 {
 		log.Warn().Err(fetchErr).Msg("Feed poll fetch failed; feed paused this cycle")
 		tc.noteFeedError(ctx, home, fetchErr)
@@ -1391,6 +1393,12 @@ func (tc *TwitterClient) deliverFeedPostBatch(ctx context.Context, portal *bridg
 	}
 	if queued != nil {
 		queued[post.ID] = feedMessageID(string(portal.PortalKey.ID), post.ID)
+	}
+	// Track the effective author as seen in this room so the next
+	// member sync lists them with UserInfo (scoped roster fix).
+	effAuthorID := post.EffectiveAuthor().AuthorID
+	if fm2 := feedMetaOf(portal); fm2 != nil && effAuthorID != "" {
+		withFeedVarsLock(&tc.feedVarsLock, func() { recordSeenAuthorLocked(fm2, effAuthorID) })
 	}
 	return true
 }

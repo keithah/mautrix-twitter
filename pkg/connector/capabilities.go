@@ -238,6 +238,7 @@ func initCaps() {
 	feedCaps.State = event.StateFeatureMap{
 		event.StateRoomName.Type:   {Level: event.CapLevelRejected},
 		event.StateRoomAvatar.Type: {Level: event.CapLevelRejected},
+		event.StateTopic.Type:      {Level: event.CapLevelRejected},
 	}
 }
 

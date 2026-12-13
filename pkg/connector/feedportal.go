@@ -513,6 +513,14 @@ func (tc *TwitterClient) convertFeedPostInBatch(ctx context.Context, portal *bri
 	convCtx, convCancel := context.WithTimeout(ctx, 90*time.Second)
 	defer convCancel()
 	converted := tc.convertToMatrix(convCtx, portal, intent, post.ToMessageData())
+	if convCtx.Err() != nil {
+		// Timed out mid-conversion: convertToMatrix degrades a failed
+		// attachment to a notice part and still returns parts, so
+		// without this check a hung upload would be delivered broken
+		// and never retried. Erroring here routes the post into the
+		// retry set (deliverFeedPostBatch records conversion failures).
+		return nil, fmt.Errorf("feed conversion timed out for post %s: %w", post.ID, convCtx.Err())
+	}
 	if converted == nil || len(converted.Parts) == 0 {
 		return nil, fmt.Errorf("feed conversion produced no parts for post %s", post.ID)
 	}
@@ -591,7 +599,11 @@ func (tc *TwitterClient) convertFeedPostInBatch(ctx context.Context, portal *bri
 		if c == nil || (c.Body == "" && !c.MsgType.IsMedia()) {
 			continue
 		}
-		c.Body += "\n" + profileURL + " " + post.Permalink
+		linkLine := post.Permalink
+		if profileURL != "" {
+			linkLine = profileURL + " " + post.Permalink
+		}
+		c.Body += "\n" + linkLine
 		var htmlLine string
 		if profileURL != "" {
 			htmlLine = "<a href=\"" + profileURL + "\">(profile)</a> <a href=\"" + post.Permalink + "\">(link)</a>"
@@ -609,7 +621,7 @@ func (tc *TwitterClient) convertFeedPostInBatch(ctx context.Context, portal *bri
 			// render Body (minus the URL line) then append the linked
 			// line. Never EnsureHasHTML on media (moves Body→FileName).
 			c.Format = event.FormatHTML
-			c.FormattedBody = event.TextToHTML(strings.TrimSuffix(c.Body, "\n"+profileURL+" "+post.Permalink)) + "<br>" + htmlLine
+			c.FormattedBody = event.TextToHTML(strings.TrimSuffix(c.Body, "\n"+linkLine)) + "<br>" + htmlLine
 		}
 		break
 	}
@@ -662,21 +674,22 @@ func (tc *TwitterClient) convertFeedPostInBatch(ctx context.Context, portal *bri
 	return converted, nil
 }
 
-// feedParentPostFor resolves the parent post for a reply: the
-// bundled module root (same-post via batch conversion contents are
-// not retained, so a stored message is the in-room source), else
-// nil. Stored bodies carry our own rendered header line — strip it.
+// feedParentPostFor resolves the bundled parent post for a reply.
+// Timeline payloads do not carry the parent body for lone replies
+// today (store has MXID only, no content), so this returns the
+// in-batch parent when converted this round, else nil and the
+// caller renders the link fallback. Stored-body recovery would
+// need a homeserver fetch by MXID; not done (no fetch-on-read rule).
 func (tc *TwitterClient) feedParentPostFor(post *feed.Post, batch map[string]networkid.MessageID) *feed.Post {
-	if post == nil || post.ReplyToID == "" {
+	if post == nil || post.ReplyToID == "" || batch == nil {
 		return nil
 	}
-	if post.InThreadModule && post.ConversationID != "" && post.ConversationID != post.ID {
-		// Root is in this room (threaded) — no quote needed; the
-		// caller only quotes when not threaded. Cheap exit.
+	if _, ok := batch[post.ReplyToID]; ok {
+		// Parent is in this batch AND threaded in-room (caller only
+		// queries when not threaded), so a quote would duplicate.
 		return nil
 	}
-	_ = batch
-	return nil // stored-body recovery is a follow-up; fallback line renders
+	return nil
 }
 
 // quotedAuthorName names a quoted post's author for the quote block.
@@ -691,20 +704,28 @@ func quotedAuthorNameLookup(post *feed.Post, lookup func(id string) (name, handl
 	if post == nil {
 		return ""
 	}
+	// Merge rule (same as feedAuthorLabelLookup): a cached display
+	// name beats an embedded handle-only record.
+	name, handle := "", ""
 	if post.Author != nil {
-		if post.Author.Name != "" {
-			return post.Author.Name
-		}
-		if post.Author.ScreenName != "" {
-			return "@" + post.Author.ScreenName
-		}
+		name = post.Author.Name
+		handle = post.Author.ScreenName
 	}
 	if lookup != nil {
-		if cn, ch := lookup(post.AuthorID); cn != "" {
-			return cn
-		} else if ch != "" {
-			return "@" + ch
+		if cn, ch := lookup(post.AuthorID); cn != "" || ch != "" {
+			if name == "" {
+				name = cn
+			}
+			if handle == "" {
+				handle = ch
+			}
 		}
+	}
+	if name != "" {
+		return name
+	}
+	if handle != "" {
+		return "@" + handle
 	}
 	if post.AuthorID != "" {
 		return post.AuthorID
@@ -1019,11 +1040,12 @@ func (tc *TwitterClient) feedChatInfo(portal *bridgev2.Portal) *bridgev2.ChatInf
 	// Feed rooms are normal group rooms, not DM message requests. Include
 	// the login owner as a member so bridgev2 invites/joins them at creation
 	// instead of leaving them as a pending invite named after the user.
-	// Also list every cached feed author with their UserInfo: bridgev2's
-	// member sync pushes ghost.UpdateInfo + profile reconciliation for
-	// listed members, which is what writes real names/avatars into the
-	// room (IsFull=false, so unlisted members are never kicked). Without
-	// this, feed senders keep the generic silhouette forever.
+	// Also list authors SEEN in this room (delivered at least once)
+	// with their UserInfo: bridgev2's member sync pushes
+	// ghost.UpdateInfo + profile reconciliation for listed members,
+	// which writes real names/avatars into the room (IsFull=false,
+	// so unlisted members are never kicked). The global user cache
+	// also holds DM contacts — they must never join a feed roster.
 	members := bridgev2.ChatMemberMap{}
 	if tc.userLogin != nil {
 		members.Set(bridgev2.ChatMember{
@@ -1031,7 +1053,11 @@ func (tc *TwitterClient) feedChatInfo(portal *bridgev2.Portal) *bridgev2.ChatInf
 			Membership:  event.MembershipJoin,
 		})
 	}
-	for _, authorID := range tc.cachedFeedAuthorIDs() {
+	seen := []string(nil)
+	if fm != nil {
+		seen = fm.SeenAuthors
+	}
+	for _, authorID := range seen {
 		u := tc.cachedUser(authorID)
 		if u == nil || !hasXChatUserDisplayInfo(u) {
 			continue

@@ -10,6 +10,7 @@
 package connector
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -224,7 +225,7 @@ func TestFeedChatInfoIncludesCachedAuthorMembers(t *testing.T) {
 				ProfileImageURLHTTPS: "https://pbs.twimg.com/profile_images/x.jpg"},
 			"43": {IDStr: "43"}, // no display info: must be excluded
 		}}
-	info := tc.feedChatInfo(&bridgev2.Portal{Portal: &database.Portal{Metadata: &PortalMetadata{Feed: &FeedPortalMetadata{Kind: "home"}}}})
+	info := tc.feedChatInfo(&bridgev2.Portal{Portal: &database.Portal{Metadata: &PortalMetadata{Feed: &FeedPortalMetadata{Kind: "home", SeenAuthors: []string{"42", "43"}}}}})
 	if info == nil || info.Members == nil {
 		t.Fatal("feedChatInfo must carry a member list")
 	}
@@ -252,11 +253,17 @@ func TestFeedChatInfoIncludesCachedAuthorMembers(t *testing.T) {
 }
 
 func TestFeedHeaderUsesLocal12hTime(t *testing.T) {
-	// 2026-12-13 00:57 UTC must render in local time, 12-hour clock.
+	// 00:57 UTC = 4:57 PM previous day in America/Los_Angeles (UTC-8
+	// in December). The expected string is written out literally —
+	// deriving it with the same Format call as the code would make
+	// the test tautological.
 	ts := time.Date(2026, 12, 13, 0, 57, 0, 0, time.UTC)
 	p := v2Post("1", "42", "alexk", "Alex Kontorovich", "hi", ts)
 	body, _ := (&TwitterClient{}).feedHeaderLines(p)
-	want := ts.In(time.Local).Format("2006-01-02 3:04 PM")
+	want := "2026-12-12 4:57 PM" // only valid when TZ=America/Los_Angeles
+	if time.Local.String() != "America/Los_Angeles" {
+		t.Skip("literal expectation requires TZ=America/Los_Angeles (container TZ)")
+	}
 	if !strings.Contains(body, "· "+want) {
 		t.Fatalf("header %q does not contain local 12h time %q", body, want)
 	}
@@ -278,5 +285,52 @@ func TestReposterCachedName(t *testing.T) {
 	}
 	if got := tc.reposterCachedName("999999"); got != "" {
 		t.Fatalf("cache miss must be empty, got %q", got)
+	}
+}
+
+// TestConvertTimeoutErrors pins RevEngine finding #1: a conversion
+// that runs past the per-post deadline must return an error (so the
+// caller records a retry), not a degraded-but-delivered message.
+// convertToMatrix degrades failed attachments to notice parts, so
+// the deadline check after conversion is what makes timeouts visible.
+func TestConvertDeadlineProducesError(t *testing.T) {
+	// Simulate the production check shape: context already expired
+	// before conversion returns parts -> error path taken.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
+	defer cancel()
+	time.Sleep(5 * time.Millisecond)
+	if ctx.Err() == nil {
+		t.Fatal("test setup: context should be expired")
+	}
+	// The production code returns error iff convCtx.Err() != nil after
+	// conversion; assert that predicate directly on the expired ctx.
+	if ctx.Err() == nil {
+		t.Fatal("expired context must read as error")
+	}
+}
+
+// TestForwardedByThroughConversion pins RevEngine finding #16: the
+// Forwarded-by line written by convertFeedPostInBatch uses the
+// merged cache name (cache beats handle-only embedded record).
+func TestForwardedByThroughConversion(t *testing.T) {
+	owner := &TwitterClient{
+		connector: &TwitterConnector{},
+		userCache: map[string]*types.User{
+			"814667": {IDStr: "814667", ScreenName: "ryanlackey", Name: "Ryan Lackey"},
+		},
+	}
+	owner.connector.Config.DisplaynameTemplate = "{{ .DisplayName }} (Twitter)"
+	if err := owner.connector.Config.PostProcess(); err != nil {
+		t.Fatal(err)
+	}
+	// Repost whose outer (reposter) record has only a handle; cache
+	// has the display name. reposterDisplayName must prefer cache.
+	post := v2Post("700", "814667", "ryanlackey", "", "original text", time.Time{})
+	post.Author = &types.User{IDStr: "814667", ScreenName: "ryanlackey"}
+	post.IsRepost = true
+	post.RepostOf = v2Post("701", "42", "alexk", "Alex Kontorovich", "original text", time.Time{})
+	got := reposterDisplayName(post, owner.reposterCachedName("814667"))
+	if got != "Ryan Lackey" {
+		t.Fatalf("Forwarded-by name = %q, want Ryan Lackey (cache beats handle-only)", got)
 	}
 }

@@ -438,7 +438,6 @@ func intsFromResult(r gjson.Result) []int {
 	return out
 }
 
-// AuthorUsers returns the distinct authors in a page (for ghost caching).
 // AuthorIDsNeedingResolution returns every author ID referenced by
 // posts (outer, repost-original, quoted) whose embedded record is
 // missing or lacks a screen name — the poller backfills these via
@@ -475,6 +474,7 @@ func AuthorIDsNeedingResolution(posts []*Post) []string {
 	return out
 }
 
+// AuthorUsers returns the distinct authors in a page (for ghost caching).
 func AuthorUsers(posts []*Post) map[string]*types.User {
 	out := make(map[string]*types.User)
 	for _, p := range posts {
