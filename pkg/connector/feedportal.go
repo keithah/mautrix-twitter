@@ -79,6 +79,14 @@ func (tc *TwitterClient) ensureFeedPortal(ctx context.Context, key networkid.Por
 			return nil, fmt.Errorf("save feed portal metadata: %w", err)
 		}
 	}
+	// Create the Matrix room synchronously on first sight. Queued message
+	// events for a portal without a room are dropped by bridgev2, and the
+	// async ChatResync path can lag behind the delivery loop.
+	if portal.MXID == "" {
+		if err := portal.CreateMatrixRoom(ctx, tc.userLogin, tc.feedChatInfo(portal)); err != nil {
+			return nil, fmt.Errorf("create feed room: %w", err)
+		}
+	}
 	return portal, nil
 }
 

@@ -130,22 +130,12 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 		}
 	}
 
-	// Advance watermarks / cursors on the home portal.
+	// Advance poll state other than the watermark (per-post watermark is
+	// saved in deliverFeedPost only after successful queueing to a portal
+	// that has a room).
 	fm := feedMetaOf(home)
 	if fm != nil {
 		changed := false
-		if len(page.Posts) > 0 {
-			var latest *feed.Post
-			for _, p := range page.Posts {
-				if latest == nil || p.CreatedAt.After(latest.CreatedAt) {
-					latest = p
-				}
-			}
-			if latest != nil && latest.ID != fm.LastTweetID {
-				fm.LastTweetID = latest.ID
-				changed = true
-			}
-		}
 		if page.BottomCursor != "" && page.BottomCursor != fm.LastBottomCursor {
 			fm.LastBottomCursor = page.BottomCursor
 			changed = true
