@@ -326,6 +326,25 @@ func replyFeedStatus(ce *commands.Event, tc *TwitterClient) {
 			b.WriteString(fmt.Sprintf("  * `%s` (author `%s`)\n", bp.PortalKey.ID, bm.AuthorID))
 		}
 	}
+	// Live followed/suggested split from one timeline fetch.
+	if page, ferr := tc.fetchTimelinePage(ce.Ctx, 50, ""); ferr == nil && page != nil {
+		fol, sug, unk := 0, 0, 0
+		for _, p := range page.Posts {
+			eff := p.EffectiveAuthor()
+			switch {
+			case eff == nil || eff.AuthorFollowing == nil:
+				unk++
+			case *eff.AuthorFollowing:
+				fol++
+			default:
+				sug++
+			}
+		}
+		b.WriteString(fmt.Sprintf("* Last page mix: %d followed, %d suggested (not followed), %d unknown\n", fol, sug, unk))
+		if v := tc.feedVariables(home); v != nil && v.OnlyFollowed != nil && *v.OnlyFollowed {
+			b.WriteString("* only_followed is ON — suggested posts are being dropped\n")
+		}
+	}
 	ce.Reply(b.String())
 }
 
@@ -424,7 +443,7 @@ func screenNameOrID(screenName, id string) string {
 
 func replyFeedSet(ce *commands.Event, tc *TwitterClient) {
 	if len(ce.Args) < 3 {
-		ce.Reply("Usage: `feed set <key> <value>`. Keys: `blocked_users`, `blocked_keywords`, `include_replies`, `include_reposts`, `poll_interval`.")
+		ce.Reply("Usage: `feed set <key> <value>`. Keys: `blocked_users`, `blocked_keywords`, `include_replies`, `include_reposts`, `only_followed`, `poll_interval`.")
 		return
 	}
 	key, value := strings.ToLower(ce.Args[1]), strings.Join(ce.Args[2:], " ")
@@ -461,6 +480,13 @@ func replyFeedSet(ce *commands.Event, tc *TwitterClient) {
 			return
 		}
 		v.IncludeReposts = &b
+	case "only_followed":
+		b, perr := parseBool(value)
+		if perr != nil {
+			ce.Reply("`only_followed` expects true/false.")
+			return
+		}
+		v.OnlyFollowed = &b
 	case "poll_interval", "poll_interval_secs":
 		var secs int
 		if _, serr := fmt.Sscanf(value, "%d", &secs); serr != nil || secs <= 0 {
@@ -475,7 +501,7 @@ func replyFeedSet(ce *commands.Event, tc *TwitterClient) {
 		}
 		return
 	default:
-		ce.Reply("Unknown key `%s`. Keys: blocked_users, blocked_keywords, include_replies, include_reposts, poll_interval.", key)
+		ce.Reply("Unknown key `%s`. Keys: blocked_users, blocked_keywords, include_replies, include_reposts, only_followed, poll_interval.", key)
 		return
 	}
 	if err := home.Save(ce.Ctx); err != nil {
@@ -498,6 +524,7 @@ func replyFeedVars(ce *commands.Event, tc *TwitterClient) {
 	b.WriteString(fmt.Sprintf("* blocked_keywords: `%s`\n", joinOrDash(v.BlockedKeywords)))
 	b.WriteString(fmt.Sprintf("* include_replies: `%s`\n", boolPtrStr(v.IncludeReplies, "true (default)")))
 	b.WriteString(fmt.Sprintf("* include_reposts: `%s`\n", boolPtrStr(v.IncludeReposts, "true (default)")))
+	b.WriteString(fmt.Sprintf("* only_followed: `%s`\n", boolPtrStr(v.OnlyFollowed, "false (default; suggested authors included)")))
 	b.WriteString(fmt.Sprintf("* poll_interval_secs: `%s`\n", intOrDash(v.PollIntervalSecs)))
 	ce.Reply(b.String())
 }

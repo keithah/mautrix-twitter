@@ -105,3 +105,29 @@ func TestCreatedAtParsed(t *testing.T) {
 		t.Fatalf("CreatedAt = %v, want %v", page.Posts[0].CreatedAt, want)
 	}
 }
+
+func TestOnlyFollowedFilter(t *testing.T) {
+	tru, fls := true, false
+	posts := []*Post{
+		{ID: "1", AuthorFollowing: &tru},
+		{ID: "2", AuthorFollowing: &fls},
+		{ID: "3"}, // unknown flag — kept
+		{ID: "4", IsRepost: true, RepostOf: &Post{ID: "5", AuthorFollowing: &fls}}, // suggested original
+		{ID: "6", IsRepost: true, RepostOf: &Post{ID: "7", AuthorFollowing: &tru}},
+	}
+	v := &Variables{OnlyFollowed: &tru}
+	got := v.Filter(posts)
+	want := []string{"1", "3", "6"}
+	if len(got) != len(want) {
+		t.Fatalf("only_followed filter kept %d posts, want %d (%v)", len(got), len(want), got)
+	}
+	for i, w := range want {
+		if got[i].ID != w {
+			t.Fatalf("got[%d].ID = %q, want %q", i, got[i].ID, w)
+		}
+	}
+	// Default (unset) keeps everything.
+	if all := (&Variables{}).Filter(posts); len(all) != len(posts) {
+		t.Fatalf("default filter dropped posts: %d of %d", len(all), len(posts))
+	}
+}

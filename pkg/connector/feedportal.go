@@ -163,14 +163,29 @@ func (tc *TwitterClient) convertFeedPost(ctx context.Context, portal *bridgev2.P
 	if converted == nil || len(converted.Parts) == 0 {
 		return nil, fmt.Errorf("feed conversion produced no parts for post %s", post.ID)
 	}
-	// Append the permalink so the original is always one click away, even
-	// when media occupies the caption part.
+	// Append the permalink as a real link on the first part that carries
+	// text (caption parts included), so the original is one click away
+	// even when media occupies the caption slot. Update Body and
+	// FormattedBody together — appending only to Body after HTML was
+	// rendered left forwarded/media posts with a bare, unlinked URL.
 	for _, part := range converted.Parts {
-		if part.Content != nil && part.Content.Body != "" {
-			part.Content.Body += "\n" + post.Permalink
-			part.Content.EnsureHasHTML()
-			break
+		c := part.Content
+		if c == nil || (c.Body == "" && !c.MsgType.IsMedia()) {
+			continue
 		}
+		c.Body += "\n" + post.Permalink
+		if c.FormattedBody != "" {
+			c.FormattedBody += "<br><a href=\"" + post.Permalink + "\">" + post.Permalink + "</a>"
+		} else {
+			c.EnsureHasHTML()
+			// EnsureHasHTML escaped the plain body into HTML if Format
+			// was unset; rebuild formatted body with a linked permalink.
+			c.FormattedBody = strings.Replace(c.FormattedBody, post.Permalink, "<a href=\""+post.Permalink+"\">"+post.Permalink+"</a>", 1)
+		}
+		if c.Format == "" {
+			c.Format = event.FormatHTML
+		}
+		break
 	}
 	return converted, nil
 }

@@ -127,6 +127,13 @@ func parseTweetResult(res gjson.Result) *Post {
 		Text:      legacy.Get("full_text").String(),
 		Permalink: PermalinkFor(screenName, idStr),
 	}
+	if rp := res.Get("core.user_results.result.relationship_perspectives.following"); rp.Exists() && rp.Type == gjson.True {
+		following := true
+		post.AuthorFollowing = &following
+	} else if rp.Exists() && rp.Type == gjson.False {
+		following := false
+		post.AuthorFollowing = &following
+	}
 	if ts, err := time.Parse(tweetDateLayout, legacy.Get("created_at").String()); err == nil {
 		post.CreatedAt = ts
 	}

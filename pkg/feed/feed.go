@@ -42,6 +42,12 @@ type Post struct {
 	Media     []*types.AttachmentInfo
 	QuotedID  string // quoted tweet id, if any
 	ReplyToID string
+
+	// AuthorFollowing is whether the login follows the effective author,
+	// from relationship_perspectives.following in the GraphQL payload.
+	// nil = unknown (flag absent); posts with unknown authors are kept
+	// when OnlyFollowed filtering is on.
+	AuthorFollowing *bool
 }
 
 // TweetID is the bridge message ID for a post.
@@ -58,11 +64,12 @@ type Page struct {
 // Variables are the per-room filters ("room variables" in the design doc),
 // stored in feed portal metadata and edited from the management room.
 type Variables struct {
-	BlockedUsers    []string `json:"blocked_users,omitempty"`    // numeric ids or @screen_name
-	BlockedKeywords []string `json:"blocked_keywords,omitempty"` // substrings, case-insensitive
-	IncludeReplies  *bool    `json:"include_replies,omitempty"`  // nil = platform default (true for X following feed)
-	IncludeReposts  *bool    `json:"include_reposts,omitempty"`  // nil = true
-	PollIntervalSecs int     `json:"poll_interval_secs,omitempty"` // 0 = connector default
+	BlockedUsers     []string `json:"blocked_users,omitempty"`     // numeric ids or @screen_name
+	BlockedKeywords  []string `json:"blocked_keywords,omitempty"`  // substrings, case-insensitive
+	IncludeReplies   *bool    `json:"include_replies,omitempty"`   // nil = platform default (true for X following feed)
+	IncludeReposts   *bool    `json:"include_reposts,omitempty"`   // nil = true
+	OnlyFollowed     *bool    `json:"only_followed,omitempty"`     // nil/false = include suggested (non-followed) authors
+	PollIntervalSecs int      `json:"poll_interval_secs,omitempty"` // 0 = connector default
 }
 
 func (v *Variables) includeReplies() bool {
@@ -77,6 +84,19 @@ func (v *Variables) includeReposts() bool {
 		return true
 	}
 	return *v.IncludeReposts
+}
+
+func (v *Variables) onlyFollowed() bool {
+	return v != nil && v.OnlyFollowed != nil && *v.OnlyFollowed
+}
+
+// EffectiveAuthor is the post whose author/text the room shows (the
+// original for reposts).
+func (p *Post) EffectiveAuthor() *Post {
+	if p.IsRepost && p.RepostOf != nil {
+		return p.RepostOf
+	}
+	return p
 }
 
 // Blocked reports whether the post's author matches a blocked user entry.
@@ -116,6 +136,13 @@ func (v *Variables) Filter(posts []*Post) []*Post {
 		}
 		if p.IsRepost && !v.includeReposts() {
 			continue
+		}
+		if v.onlyFollowed() {
+			// Suggested = effective author not followed. Unknown flags
+			// (flag absent in payload) are kept rather than dropped.
+			if f := p.EffectiveAuthor().AuthorFollowing; f != nil && !*f {
+				continue
+			}
 		}
 		if v != nil && len(v.BlockedKeywords) > 0 {
 			lower := strings.ToLower(p.Text)
