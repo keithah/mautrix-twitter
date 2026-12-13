@@ -307,9 +307,9 @@ func (tc *TwitterClient) feedChatInfo(portal *bridgev2.Portal) *bridgev2.ChatInf
 		topic = "Posts by this author from your X home timeline (no ads)."
 	}
 	roomType := database.RoomTypeDefault
-	xIcon := id.ContentURIString("mxc://maunium.net/kbYtMeRPvXehbHXZtvOnUcyu")
+	xIcon := &bridgev2.Avatar{MXC: id.ContentURIString("mxc://maunium.net/kbYtMeRPvXehbHXZtvOnUcyu")}
 	if !tc.connector.Config.X {
-		xIcon = id.ContentURIString("mxc://maunium.net/HVHcnusJkQcpVcsVGZRELLCn")
+		xIcon = &bridgev2.Avatar{MXC: id.ContentURIString("mxc://maunium.net/HVHcnusJkQcpVcsVGZRELLCn")}
 	}
 	// Feed rooms are normal group rooms, not DM message requests. Include
 	// the login owner as a member so bridgev2 invites/joins them at creation
@@ -323,7 +323,7 @@ func (tc *TwitterClient) feedChatInfo(portal *bridgev2.Portal) *bridgev2.ChatInf
 	}
 	return &bridgev2.ChatInfo{
 		Name:       &name,
-		Avatar:     &xIcon,
+		Avatar:     xIcon,
 		Topic:      &topic,
 		Type:       &roomType,
 		CanBackfill: true,
