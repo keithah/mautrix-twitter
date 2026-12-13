@@ -676,6 +676,10 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 	page := &feed.Page{Posts: posts, BottomCursor: bottomCursor}
 	tc.warmFeedAuthorCache(ctx, page.Posts)
 	tc.cacheFeedAuthors(page.Posts)
+	// Member profiles were synced at poll start (ensureFeedPortal),
+	// before this fetch warmed the cache. Re-sync now so cached
+	// authors land in the room with names/avatars on this cycle.
+	home.UpdateInfo(ctx, tc.feedChatInfo(home), tc.userLogin, nil, time.Time{})
 
 	// Restart safety: a capped/errored scan must persist its
 	// continuation BEFORE any delivery can save a newer watermark.
