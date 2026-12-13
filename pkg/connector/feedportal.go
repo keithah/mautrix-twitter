@@ -646,6 +646,18 @@ func (tc *TwitterClient) convertFeedPostInBatch(ctx context.Context, portal *bri
 	if len(quotedParts) > 0 {
 		converted.Parts = append(converted.Parts, quotedParts...)
 	}
+	// Diagnostic 2 (threading investigation): ThreadRoot value at
+	// conversion exit — distinguishes conversion drops from
+	// bridgev2-side drops. Remove with the gate log above.
+	zerolog.Ctx(ctx).Debug().
+		Str("tweet_id", post.ID).
+		Str("thread_root_out", func() string {
+			if converted.ThreadRoot == nil {
+				return ""
+			}
+			return string(*converted.ThreadRoot)
+		}()).
+		Msg("Feed conversion exit")
 	return converted, nil
 }
 
