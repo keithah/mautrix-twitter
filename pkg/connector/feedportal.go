@@ -15,6 +15,7 @@ package connector
 import (
 	"context"
 	"fmt"
+	"html"
 	"strings"
 	"time"
 
@@ -356,8 +357,31 @@ func (tc *TwitterClient) convertFeedPostInBatch(ctx context.Context, portal *bri
 		}
 		break
 	}
+	// Reposts: the DM conversion path stamps a bare "↷ Forwarded"
+	// notice (msgconv.markForwarded) and shows the ORIGINAL author
+	// as sender, so the reposter is invisible. Name them on the
+	// same first text part, after the (profile) (link) line.
+	if len(converted.Parts) > 0 && post.IsRepost {
+		name := reposterDisplayName(post, tc.getDisplayNameForUser(ctx, post.AuthorID))
+		if name != "" {
+			for _, part := range converted.Parts {
+				c := part.Content
+				if c == nil || (c.Body == "" && !c.MsgType.IsMedia()) {
+					continue
+				}
+				c.Body += "\n↷ Forwarded by " + name
+				if c.FormattedBody != "" {
+					c.Format = event.FormatHTML
+					c.FormattedBody += "<br>↷ Forwarded by " + escapeFeedHTML(name)
+				}
+				break
+			}
+		}
+	}
 	return converted, nil
 }
+
+func escapeFeedHTML(s string) string { return html.EscapeString(s) }
 
 func (tc *TwitterClient) feedEventSender(post *feed.Post) bridgev2.EventSender {
 	effective := post

@@ -364,6 +364,31 @@ func parsePollIntervalValue(value string) (int, bool) {
 	return secs, true
 }
 
+// reposterDisplayName names the user who reposted post (for the
+// "Forwarded by" line): prefer the parsed author record on the
+// outer post, then @screen_name, then the raw numeric ID. Returns
+// "" for non-reposts so callers can skip the line entirely.
+func reposterDisplayName(post *feed.Post, cachedName string) string {
+	if post == nil || !post.IsRepost {
+		return ""
+	}
+	if post.Author != nil {
+		if post.Author.Name != "" {
+			return post.Author.Name
+		}
+		if post.Author.ScreenName != "" {
+			return "@" + post.Author.ScreenName
+		}
+	}
+	if cachedName != "" {
+		return cachedName
+	}
+	if post.AuthorID != "" {
+		return post.AuthorID
+	}
+	return ""
+}
+
 func postIDs(posts []*feed.Post) []string {
 	out := make([]string, 0, len(posts))
 	for _, p := range posts {
