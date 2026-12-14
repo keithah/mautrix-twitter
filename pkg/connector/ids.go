@@ -126,8 +126,12 @@ func MakePortalKeyForConversation(conversationID string, loginID networkid.UserL
 }
 
 func (tc *TwitterClient) MakeEventSender(userID string) bridgev2.EventSender {
+	isFromMe := false
+	if tc.client != nil {
+		isFromMe = userID == tc.client.GetCurrentUserID()
+	}
 	return bridgev2.EventSender{
-		IsFromMe:    userID == tc.client.GetCurrentUserID(),
+		IsFromMe:    isFromMe,
 		SenderLogin: MakeUserLoginID(userID),
 		Sender:      MakeUserID(userID),
 	}

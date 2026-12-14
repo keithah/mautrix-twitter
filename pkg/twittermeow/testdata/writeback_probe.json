@@ -1,0 +1,31 @@
+{
+  "note": "Phase 0 live probe 2026-12-13 (docker01, login 5483482 @keithah). QueryIds from community twitter-openapi placeholder.json (fa0311), verified live. Bodies redacted to the load-bearing fields.",
+  "queryIds": {
+    "CreateTweet": "wR5Z_lEibLvkew3tF9w-Sg",
+    "FavoriteTweet": "lI07N6Otwv1PhnEgXILM7A",
+    "UnfavoriteTweet": "ZYKSe-w7KEslx3JhSIk5LA",
+    "DeleteTweet": "nxpZCY2K-I6QoFHAHeojFQ"
+  },
+  "requestShapes": {
+    "FavoriteTweet": {"tweet_id": "<tweet id>"},
+    "UnfavoriteTweet": {"tweet_id": "<tweet id>"},
+    "CreateTweet": {
+      "tweet_text": "<text>",
+      "dark_request": false,
+      "media": {"media_entities": [], "possibly_sensitive": false},
+      "semantic_annotation_ids": []
+    },
+    "CreateTweetReply": "add reply: {in_reply_to_tweet_id: <id>, exclude_reply_user_ids: []} (unprobed; standard shape)",
+    "DeleteTweet": {"tweet_id": "<tweet id>", "dark_request": false}
+  },
+  "responseShapes": {
+    "FavoriteTweet": {"data": {"favorite_tweet": "Done"}},
+    "UnfavoriteTweet": {"data": {"unfavorite_tweet": "Done"}},
+    "CreateTweet": "data.create_tweet.tweet_results.result.{rest_id, core.user_results...} — full tweet object; rest_id is the created tweet id",
+    "DeleteTweet": {"data": {"delete_tweet": {"tweet_results": {}}}}
+  },
+  "probeResult": {
+    "favorite": "ok (Done)", "unfavorite": "ok (Done)",
+    "createdTweetId": "2132255454613197178", "createdThenDeleted": true
+  }
+}

@@ -86,6 +86,7 @@ var groupCaps *event.RoomFeatures
 var dmCaps *event.RoomFeatures
 var selfDMCaps *event.RoomFeatures
 var xchatGroupCaps *event.RoomFeatures
+var feedCaps *event.RoomFeatures
 var initCapsOnce sync.Once
 
 func initCaps() {
@@ -216,6 +217,32 @@ func initCaps() {
 	selfDMCaps.ID += "+self"
 
 	dmCaps.BlockUser = true
+
+	// Feed rooms: fully supported reading, no message-request flow,
+	// no edits/deletes/disappearing timers, no member management —
+	// the bridge (bot + ghosts) owns membership. Threads are supported
+	// so TimelineTimelineModule bundles group under their X root.
+	// Write-back v1: text posts + in-thread replies + ❤️ likes sync to
+	// X (other emojis are rejected in the handler with a notice, since
+	// bridgev2 has no per-emoji capability).
+	feedCaps = ptr.Clone(groupCaps)
+	feedCaps.Reaction = event.CapLevelFullySupported
+	feedCaps.ID += "+feed"
+	feedCaps.Thread = event.CapLevelFullySupported
+	feedCaps.MessageRequest = nil
+	feedCaps.Edit = event.CapLevelRejected
+	feedCaps.Delete = event.CapLevelRejected
+	feedCaps.DeleteForMe = false
+	feedCaps.DeleteChat = false
+	feedCaps.DisappearingTimer = nil
+	feedCaps.MemberActions = nil
+	// Feed handlers reject room metadata changes (read-only mirror):
+	// advertise rejection so clients don't offer rename/avatar there.
+	feedCaps.State = event.StateFeatureMap{
+		event.StateRoomName.Type:   {Level: event.CapLevelRejected},
+		event.StateRoomAvatar.Type: {Level: event.CapLevelRejected},
+		event.StateTopic.Type:      {Level: event.CapLevelRejected},
+	}
 }
 
 func isXChatGroupPortal(portal *bridgev2.Portal) bool {
@@ -224,6 +251,12 @@ func isXChatGroupPortal(portal *bridgev2.Portal) bool {
 }
 
 func (tc *TwitterClient) GetCapabilities(_ context.Context, portal *bridgev2.Portal) *event.RoomFeatures {
+	initCapsOnce.Do(initCaps) // idempotent; safe if called before Init paths
+	if IsFeedPortalID(portal.ID) {
+		// Feed rooms are one-way group rooms: no message requests, no edits.
+		caps := ptr.Clone(feedCaps)
+		return caps
+	}
 	baseCaps := groupCaps
 	meta, _ := portal.Metadata.(*PortalMetadata)
 	if isXChatGroupPortal(portal) {
