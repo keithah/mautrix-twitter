@@ -157,7 +157,7 @@ func (tc *TwitterClient) handleFeedMatrixMessage(ctx context.Context, msg *bridg
 	}
 	replyToTweetID, ok := feedReplyTarget(string(msg.Portal.PortalKey.ID), threadRootID, replyToID)
 	if !ok {
-		return nil, feedSendNotice("This breakout room mirrors one author — reply to a post here, or post from X Home.")
+		return nil, feedSendNotice("This breakout room mirrors one author — reply to a post here, or post from a feed room.")
 	}
 
 	text = feedComposedText(text, replyToTweetID)
