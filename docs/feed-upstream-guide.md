@@ -2,9 +2,10 @@
 
 ## What this branch is
 
-`feat/x-home-feed` adds a chronological X home-timeline mirror ("X Home"
-room + per-author breakout rooms) to the `sh-twitter` fork, plus write-back
-(posts, thread replies, ❤️ likes) and inbound like-state sync.
+`feat/x-home-feed` adds two X home-timeline mirrors ("feed - followers"
+chronological room + "feed - for you" algorithmic room + per-author
+breakout rooms) to the `sh-twitter` fork, plus write-back (posts,
+thread replies, ❤️ likes) and inbound like-state sync.
 
 Fork rules (don't break these):
 
@@ -29,7 +30,7 @@ New files (zero rebase conflict expected — they don't exist upstream):
 | `pkg/connector/feedstate.go` | retry sets + breakout checkpoint state machine |
 | `pkg/connector/feedwrite.go` | posts / thread replies / ❤️ likes handlers |
 | `pkg/connector/feed_*_test.go` / `likestate_test.go` / `forwarded_by_test.go` | connector tests |
-| `pkg/twittermeow/timeline.go` | `HomeLatestTimeline` fetch + `ProbeGraphQL` |
+| `pkg/twittermeow/timeline.go` | `HomeLatestTimeline` + `HomeTimeline` (For You) fetches + `ProbeGraphQL` |
 | `pkg/twittermeow/tweetwrite.go` | `CreateTweet` / `FavoriteTweet` / `UnfavoriteTweet` / `DeleteTweet` |
 | `Dockerfile.local` | fork deployment image |
 
@@ -51,7 +52,8 @@ Upstream files touched (small hunks only — rebase conflicts land here):
 ## Monthly rebase checklist
 
 1. `git fetch origin upstream`
-2. `git rebase origin/main` (this fork's `main` is itself an upstream FF)
+2. `git rebase origin/main upstream/main` — or, on this fork,
+   `git rebase origin/main` (this fork's `main` is itself an upstream FF)
 3. Resolve conflicts file-by-file using the map above. Behavior to preserve:
    - feed rooms reject everything except text sends and ❤️ reactions;
    - the poll watermark only advances on successful delivery and never
@@ -75,10 +77,11 @@ Prove survival by grepping the live config for key+value after a restart.
 
 ## X queryId rotation
 
-X rotates GraphQL operation ids (`HomeLatestTimeline`, `CreateTweet`,
-`FavoriteTweet`, `UnfavoriteTweet`, `DeleteTweet`). Built-in defaults live
-in `pkg/twittermeow/timeline.go` / `tweetwrite.go`; overrides belong in the
-live config `feed:` block (`home_latest_timeline_query_id`,
+X rotates GraphQL operation ids (`HomeLatestTimeline`, `HomeTimeline`,
+`CreateTweet`, `FavoriteTweet`, `UnfavoriteTweet`, `DeleteTweet`).
+Built-in defaults live in `pkg/twittermeow/timeline.go` /
+`tweetwrite.go`; overrides belong in the live config `feed:` block
+(`home_latest_timeline_query_id`, `home_timeline_query_id`,
 `create_tweet_query_id`, `favorite_tweet_query_id`,
 `unfavorite_tweet_query_id`). For fresh ids, harvest from the community
 twitter-openapi placeholder and verify with **one reversible live pair**

@@ -103,6 +103,9 @@ func upgradeConfig(helper up.Helper) {
 	helper.Copy(up.Str, "feed", "home_latest_timeline_query_id")
 	helper.Copy(up.Str, "feed", "home_timeline_query_id")
 	helper.Copy(up.Int, "feed", "poll_interval_secs")
+	helper.Copy(up.Str, "feed", "create_tweet_query_id")
+	helper.Copy(up.Str, "feed", "favorite_tweet_query_id")
+	helper.Copy(up.Str, "feed", "unfavorite_tweet_query_id")
 }
 
 type DisplaynameParams struct {

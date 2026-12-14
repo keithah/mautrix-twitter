@@ -1627,7 +1627,7 @@ func replyFeedEnable(ce *commands.Event, tc *TwitterClient) {
 		ce.Reply("Feed poller rejected: this login is currently disconnected. Reconnect (the poller starts on connect), then use `feed enable` if needed.")
 		return
 	}
-	ce.Reply("Feed poller started. The **X Home** room will appear shortly.")
+	ce.Reply("Feed poller started. The **feed - followers** and **feed - for you** rooms will appear shortly.")
 }
 
 func replyFeedBreakout(ce *commands.Event, tc *TwitterClient) {
@@ -1652,7 +1652,7 @@ func replyFeedBreakout(ce *commands.Event, tc *TwitterClient) {
 		}
 	}
 	tc.queueFeedChatInfo(ce.Ctx, portal)
-	ce.Reply("Breakout room created for **@%s** (`%s`). Posts by this author will appear here as well as in X Home.", screenNameOrID(screenName, authorID), portal.PortalKey.ID)
+	ce.Reply("Breakout room created for **@%s** (`%s`). Posts by this author will appear here as well as in feed - followers.", screenNameOrID(screenName, authorID), portal.PortalKey.ID)
 }
 
 // resolveFeedAuthor accepts @screen_name or a numeric id. Screen names are

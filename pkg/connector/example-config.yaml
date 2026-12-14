@@ -42,3 +42,8 @@ feed:
     home_timeline_query_id: ""
     # Seconds between home-timeline polls (0 = 120).
     poll_interval_secs: 0
+    # Write-back operation ids (post/reply, like, unlike from Beeper).
+    # Empty = built-in defaults, verified live 2026-12-13.
+    create_tweet_query_id: ""
+    favorite_tweet_query_id: ""
+    unfavorite_tweet_query_id: ""
