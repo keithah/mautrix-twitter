@@ -64,6 +64,45 @@ func (c *Client) FetchHomeLatestTimelinePage(ctx context.Context, queryID string
 	return respBody, nil
 }
 
+// DefaultHomeTimelineQueryID is the built-in fallback operation id for
+// the algorithmic HomeTimeline ("For You") operation, verified live
+// 2026-12-13. X rotates these; config override wins.
+const DefaultHomeTimelineQueryID = "KmJCeZ__ef1fNos7tKN_fg"
+
+// FetchHomeTimelinePage performs one HomeTimeline (For You) GraphQL POST.
+// Response envelope matches HomeLatestTimeline
+// (data.home.home_timeline_urt.instructions), so pkg/feed parses both.
+func (c *Client) FetchHomeTimelinePage(ctx context.Context, queryID string, params HomeTimelineParams) ([]byte, error) {
+	if params.SeenTweetIds == nil {
+		params.SeenTweetIds = []string{}
+	}
+	if params.RequestContext == "" {
+		params.RequestContext = "launch"
+	}
+	body, err := json.Marshal(map[string]any{
+		"variables": params,
+		"queryId":   queryID,
+		"features":  DefaultGraphQLFeatures(),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal HomeTimeline payload: %w", err)
+	}
+	url := fmt.Sprintf("https://x.com/i/api/graphql/%s/HomeTimeline", queryID)
+	_, respBody, err := c.makeAPIRequest(ctx, apiRequestOpts{
+		URL:            url,
+		Method:         http.MethodPost,
+		Body:           body,
+		ContentType:    types.ContentTypeJSON,
+		Referer:        "https://x.com/home",
+		WithClientUUID: true,
+		Idempotent:     true,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("HomeTimeline request: %w", err)
+	}
+	return respBody, nil
+}
+
 // DefaultGraphQLFeatures returns the feature flags X's web client sends with
 // timeline queries. Missing flags default to false server-side, so this is a
 // conservative superset matching current twikit/twikit-rs clients.

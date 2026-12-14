@@ -36,5 +36,9 @@ feed:
     # occasionally; override here if feed fetches start failing.
     # Empty = built-in default.
     home_latest_timeline_query_id: ""
+    # GraphQL operation id for HomeTimeline (the algorithmic
+    # "For You" feed). X rotates these; override here if fetches fail.
+    # Empty = built-in default.
+    home_timeline_query_id: ""
     # Seconds between home-timeline polls (0 = 120).
     poll_interval_secs: 0

@@ -2,6 +2,7 @@ package connector
 
 import (
 	_ "embed"
+	"go.mau.fi/mautrix-twitter/pkg/twittermeow"
 	"strings"
 	"text/template"
 
@@ -41,6 +42,11 @@ type FeedConfig struct {
 	// HomeLatestTimeline. X rotates these; override here when fetches fail.
 	// Empty falls back to the built-in default.
 	HomeLatestTimelineQueryID string `yaml:"home_latest_timeline_query_id"`
+	// HomeTimelineQueryID is the GraphQL operation id for the
+	// algorithmic HomeTimeline ("For You") feed. X rotates these;
+	// override here when fetches fail. Empty falls back to the
+	// built-in default.
+	HomeTimelineQueryID string `yaml:"home_timeline_query_id"`
 	// PollIntervalSecs is the default poll cadence (0 = 120s).
 	PollIntervalSecs int `yaml:"poll_interval_secs"`
 	// Write-back operation ids (CreateTweet/Favorite/Unfavorite),
@@ -59,6 +65,14 @@ func (c *FeedConfig) QueryID() string {
 		return c.HomeLatestTimelineQueryID
 	}
 	return DefaultHomeLatestTimelineQueryID
+}
+
+// ForYouQueryID returns the configured HomeTimeline query id.
+func (c *FeedConfig) ForYouQueryID() string {
+	if c != nil && c.HomeTimelineQueryID != "" {
+		return c.HomeTimelineQueryID
+	}
+	return twittermeow.DefaultHomeTimelineQueryID
 }
 
 type umConfig Config
@@ -87,6 +101,7 @@ func upgradeConfig(helper up.Helper) {
 	helper.Copy(up.Bool, "log_redacted_login_responses")
 	helper.Copy(up.Bool, "feed", "enabled")
 	helper.Copy(up.Str, "feed", "home_latest_timeline_query_id")
+	helper.Copy(up.Str, "feed", "home_timeline_query_id")
 	helper.Copy(up.Int, "feed", "poll_interval_secs")
 }
 

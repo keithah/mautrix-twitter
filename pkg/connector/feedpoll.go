@@ -533,9 +533,25 @@ func (tc *TwitterClient) stopFeedPoller() {
 	}
 }
 
+// feedSource is one mirror room the poller maintains: the chronological
+// followers timeline ("home") or the algorithmic for-you timeline.
+type feedSource struct {
+	kind string // metadata Kind: "home" | "foryou"
+	key  networkid.PortalKey
+}
+
+func (tc *TwitterClient) feedSources() []feedSource {
+	return []feedSource{
+		{kind: "home", key: tc.feedHomePortalKey()},
+		{kind: "foryou", key: tc.feedForYouPortalKey()},
+	}
+}
+
 func (tc *TwitterClient) feedPollLoop(ctx context.Context) {
-	// Seed immediately so the room exists and has recent posts, then poll.
-	tc.feedPollOnce(ctx, true)
+	// Seed immediately so the rooms exist and have recent posts, then poll.
+	for _, src := range tc.feedSources() {
+		tc.feedPollOnce(ctx, src, true)
+	}
 	interval := tc.feedPollInterval()
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -544,7 +560,9 @@ func (tc *TwitterClient) feedPollLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			tc.feedPollOnce(ctx, false)
+			for _, src := range tc.feedSources() {
+				tc.feedPollOnce(ctx, src, false)
+			}
 			// `feed set poll_interval` takes effect on the next
 			// cycle without a poller restart.
 			if next := tc.feedPollInterval(); next != interval {
@@ -555,20 +573,22 @@ func (tc *TwitterClient) feedPollLoop(ctx context.Context) {
 	}
 }
 
-// feedPollOnce fetches one timeline page and delivers posts newer than each
-// portal's watermark. seed=true also delivers when no watermark exists yet
-// (first run) and creates the home portal.
-func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
+// feedPollOnce fetches one timeline page for a single mirror source and
+// delivers posts newer than its watermark. seed=true also delivers when no
+// watermark exists yet (first run) and creates the portal. The followers
+// source additionally fans out to breakouts; foryou never does.
+func (tc *TwitterClient) feedPollOnce(ctx context.Context, src feedSource, seed bool) {
 	if ctx.Err() != nil {
 		return
 	}
 	log := zerolog.Ctx(ctx).With().Str("feed_poll", "true").Logger()
 
-	home, err := tc.ensureFeedPortal(ctx, tc.feedHomePortalKey(), "home", "")
+	home, err := tc.ensureFeedPortal(ctx, src.key, src.kind, "")
 	if err != nil {
-		log.Err(err).Msg("Failed to ensure feed home portal")
+		log.Err(err).Str("feed_kind", src.kind).Msg("Failed to ensure feed portal")
 		return
 	}
+	isFollowers := src.kind == "home"
 
 	// Queue a chat resync so the room is created/named on first sight.
 	tc.queueFeedChatInfo(ctx, home)
@@ -609,10 +629,10 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 			stopBefore = ""
 		}
 	}
-	// Breakout replay: if a previous poll missed breakout delivery
-	// (lookup failure / roomless), its checkpoint range may already
-	// be below the live watermark, where head pages never reach.
-	// Fetch that range first (from the saved cursor toward below
+	// Breakout replay (followers source only): if a previous poll missed
+	// breakout delivery (lookup failure / roomless), its checkpoint range
+	// may already be below the live watermark, where head pages never
+	// reach. Fetch that range first (from the saved cursor toward below
 	// FromID) and remember it for breakout-only delivery below --
 	// before the checkpoint can be cleared. Home already has these
 	// posts; bridgev2 dedup makes any overlap a no-op.
@@ -625,7 +645,7 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 	// checkpoint still matches it (lookup-failure extension during
 	// this poll rebases the range and must not inherit it).
 	var replayRangeFrom, replayRangeTo, replayRangeCursor string
-	if fm0 := feedMetaOf(home); fm0 != nil && fm0.BreakoutCheckpoint != nil && fm0.BreakoutCheckpoint.needsReplay() {
+	if fm0 := feedMetaOf(home); isFollowers && fm0 != nil && fm0.BreakoutCheckpoint != nil && fm0.BreakoutCheckpoint.needsReplay() {
 		cp := fm0.BreakoutCheckpoint
 		// Stop watermark: the post just below the range. Using FromID
 		// itself as stop means the collector stops once a page contains
@@ -638,7 +658,7 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 		// left unsettled (see below).
 		replayRangeFrom, replayRangeTo, replayRangeCursor = cp.FromID, cp.ToID, cp.Cursor
 		replayRes = collectPollPagesFrom(func(cursor string) (*feed.Page, error) {
-			return tc.fetchTimelinePage(ctx, 50, cursor)
+			return tc.fetchTimelinePageForKind(ctx, src.kind, 50, cursor)
 		}, cp.Cursor, cp.FromID, maxPollCatchupPages)
 		if replayRes.FetchErr != nil {
 			// Record before the partial-delivery decision so the
@@ -663,7 +683,7 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 		}
 	}
 	scan := collectPollPagesFrom(func(cursor string) (*feed.Page, error) {
-		return tc.fetchTimelinePage(ctx, 50, cursor)
+		return tc.fetchTimelinePageForKind(ctx, src.kind, 50, cursor)
 	}, startCursor, stopBefore, maxPollCatchupPages)
 	posts, bottomCursor, stopReason := scan.Posts, scan.BottomCursor, scan.Reason
 	// Preserve the original fetch error verbatim (bad query override
@@ -737,12 +757,16 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 	// catch-up (head page still contains the gap's posts while they
 	// are recent) retry them. Roomless breakouts (room creation failed
 	// earlier) are skipped entirely so their watermark stays put.
-	breakouts, breakoutErr := tc.feedBreakoutPortals(ctx)
-	skipBreakouts := false
-	if breakoutErr != nil {
-		log.Warn().Err(breakoutErr).Msg("Failed to load feed breakout portals; skipping breakout delivery this poll")
-		tc.noteFeedError(ctx, home, breakoutErr)
-		skipBreakouts = true
+	var breakouts []*bridgev2.Portal
+	skipBreakouts := !isFollowers
+	if isFollowers {
+		var breakoutErr error
+		breakouts, breakoutErr = tc.feedBreakoutPortals(ctx)
+		if breakoutErr != nil {
+			log.Warn().Err(breakoutErr).Msg("Failed to load feed breakout portals; skipping breakout delivery this poll")
+			tc.noteFeedError(ctx, home, breakoutErr)
+			skipBreakouts = true
+		}
 	}
 	var readyBreakouts []*bridgev2.Portal
 	var roomlessBreakouts []*bridgev2.Portal
@@ -923,7 +947,7 @@ func (tc *TwitterClient) feedPollOnce(ctx context.Context, seed bool) {
 			}
 			for _, job := range jobs {
 				res := collectPollPagesFrom(func(cursor string) (*feed.Page, error) {
-					return tc.fetchTimelinePage(ctx, 50, cursor)
+					return tc.fetchTimelinePageForKind(ctx, src.kind, 50, cursor)
 				}, job.origin, job.stop, maxPollCatchupPages)
 				if res.FetchErr != nil && len(res.Posts) == 0 {
 					setLastError(&tc.feedVarsLock, bm, res.FetchErr.Error())
@@ -1134,7 +1158,7 @@ afterHomeReplay:
 			for origin, ids := range retryGroupsByOrigin(snap) {
 				stop := lowestRetryID(ids)
 				res := collectPollPagesFrom(func(cursor string) (*feed.Page, error) {
-					return tc.fetchTimelinePage(ctx, 50, cursor)
+					return tc.fetchTimelinePageForKind(ctx, src.kind, 50, cursor)
 				}, origin, stop, maxPollCatchupPages)
 				if res.FetchErr != nil && len(res.Posts) == 0 {
 					setLastError(&tc.feedVarsLock, feedMetaOf(home), res.FetchErr.Error())
@@ -1210,7 +1234,7 @@ afterHomeReplay:
 		// and concurrent Save marshals. clearLastErrorIfRevision
 		// takes the lock itself, so it runs before the hold.
 		changed := false
-		if fetchErr == nil && !skipBreakouts && clearLastErrorIfRevision(&tc.feedVarsLock, fm, errRevAtPollStart) {
+		if fetchErr == nil && clearLastErrorIfRevision(&tc.feedVarsLock, fm, errRevAtPollStart) {
 			changed = true
 		}
 		var saveErr error

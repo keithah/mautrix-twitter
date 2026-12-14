@@ -35,21 +35,40 @@ import (
 
 const (
 	feedPortalPrefixHome   = "feed/home"
+	feedPortalPrefixForYou = "feed/foryou"
 	feedPortalPrefixAuthor = "feed/author/"
 )
 
 // IsFeedPortalID reports whether a portal ID belongs to the feed namespace.
 func IsFeedPortalID(id networkid.PortalID) bool {
 	s := string(id)
-	return s == feedPortalPrefixHome || strings.HasPrefix(s, feedPortalPrefixAuthor)
+	return s == feedPortalPrefixHome || s == feedPortalPrefixForYou || strings.HasPrefix(s, feedPortalPrefixAuthor)
+}
+
+// feedKindOfPortal maps a feed portal ID to its Kind string, and reports
+// whether the portal is one of the two timeline-mirror rooms (followers
+// or for-you) where top-level posting is allowed.
+func feedKindOfPortal(portalID string) (kind string, mirror bool) {
+	switch {
+	case portalID == feedPortalPrefixHome:
+		return "home", true
+	case portalID == feedPortalPrefixForYou:
+		return "foryou", true
+	case strings.HasPrefix(portalID, feedPortalPrefixAuthor):
+		return "author", false
+	default:
+		return "", false
+	}
 }
 
 // feedMessageID returns the network message ID for a post in a feed portal.
 // bridgev2 dedups by (receiver, message ID) only, so the home room and a
 // breakout room would collide on the bare tweet ID and drop whichever copy
-// arrived second. Home keeps the bare tweet ID (already-bridged history);
-// breakouts are scoped by portal ID. Thread roots and reply targets use
-// feedThreadRootID/feedReplyID, which resolve through the same scoping.
+// arrived second. Home (chronological followers) keeps the bare tweet ID
+// (already-bridged history); foryou, breakouts, and any other portal are
+// scoped by portal ID so a post can exist in multiple feed rooms. Thread
+// roots and reply targets use feedThreadRootID/feedReplyID, which resolve
+// through the same scoping.
 func feedMessageID(portalID string, tweetID string) networkid.MessageID {
 	// Bare ID for the home portal (and unknown/empty, e.g. DM paths that
 	// never call this): already-bridged home history keeps its IDs.
@@ -116,6 +135,9 @@ func (tc *TwitterClient) feedReplyIDInBatch(ctx context.Context, portal *bridgev
 	if string(portal.PortalKey.ID) == feedPortalPrefixHome {
 		return local
 	}
+	// For-you replies target posts delivered to the for-you room
+	// (scoped IDs); a parent only in the followers room is quoted
+	// inline instead (resolveReplyID handles the dangling case).
 	// Receiver is shared across feed portals of this login, so a DB hit
 	// for the scoped ID means the target really is in this portal.
 	if msg, err := tc.connector.br.DB.Message.GetFirstPartByID(ctx, portal.Receiver, local); err == nil && msg != nil {
@@ -161,6 +183,13 @@ func bareTweetID(id string) string {
 func (tc *TwitterClient) feedHomePortalKey() networkid.PortalKey {
 	return networkid.PortalKey{
 		ID:       networkid.PortalID(feedPortalPrefixHome),
+		Receiver: tc.userLogin.ID,
+	}
+}
+
+func (tc *TwitterClient) feedForYouPortalKey() networkid.PortalKey {
+	return networkid.PortalKey{
+		ID:       networkid.PortalID(feedPortalPrefixForYou),
 		Receiver: tc.userLogin.ID,
 	}
 }
@@ -261,13 +290,28 @@ func (tc *TwitterClient) feedVariables(portal *bridgev2.Portal) *feed.Variables 
 
 // fetchTimelinePage performs one HomeLatestTimeline fetch via twittermeow.
 func (tc *TwitterClient) fetchTimelinePage(ctx context.Context, count int, cursor string) (*feed.Page, error) {
-	body, err := tc.client.FetchHomeLatestTimelinePage(ctx, tc.connector.Config.Feed.QueryID(), twittermeow.HomeTimelineParams{
+	return tc.fetchTimelinePageForKind(ctx, "home", count, cursor)
+}
+
+// fetchTimelinePageForKind fetches one page for a mirror kind: "home"
+// is the chronological Following timeline, "foryou" is the algorithmic
+// HomeTimeline (suggested posts; parser still hard-drops promoted).
+// Breakouts (and the default) ride the followers timeline.
+func (tc *TwitterClient) fetchTimelinePageForKind(ctx context.Context, kind string, count int, cursor string) (*feed.Page, error) {
+	params := twittermeow.HomeTimelineParams{
 		Count:                  count,
 		IncludePromotedContent: false,
 		LatestControlAvailable: true,
 		WithCommunity:          true,
 		Cursor:                 cursor,
-	})
+	}
+	var body []byte
+	var err error
+	if kind == "foryou" {
+		body, err = tc.client.FetchHomeTimelinePage(ctx, tc.connector.Config.Feed.ForYouQueryID(), params)
+	} else {
+		body, err = tc.client.FetchHomeLatestTimelinePage(ctx, tc.connector.Config.Feed.QueryID(), params)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -859,7 +903,7 @@ func (tc *TwitterClient) feedFetchMessages(ctx context.Context, params bridgev2.
 		cursor = fm.LastBottomCursor
 	}
 
-	page, err := tc.fetchTimelinePage(ctx, count, cursor)
+	page, err := tc.fetchTimelinePageForKind(ctx, fm.Kind, count, cursor)
 	if err != nil {
 		tc.noteFeedError(ctx, portal, err)
 		return nil, err
@@ -1044,8 +1088,12 @@ func (tc *TwitterClient) noteFeedError(ctx context.Context, portal *bridgev2.Por
 // feedChatInfo builds static room info for a feed portal.
 func (tc *TwitterClient) feedChatInfo(portal *bridgev2.Portal) *bridgev2.ChatInfo {
 	fm := feedMetaOf(portal)
-	name := "X Home"
-	topic := "Chronological X home timeline (no ads). Read-only feed room."
+	name := "feed - followers"
+	topic := "Chronological X home timeline (following, no ads). Feed mirror room."
+	if fm != nil && fm.Kind == "foryou" {
+		name = "feed - for you"
+		topic = "Algorithmic X 'For You' timeline (suggested posts, no ads). Feed mirror room."
+	}
 	if fm != nil && fm.Kind == "author" {
 		name = "X: @" + tc.screenNameForID(fm.AuthorID)
 		if name == "X: @" {

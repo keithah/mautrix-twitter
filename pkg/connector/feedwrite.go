@@ -56,8 +56,8 @@ func feedReplyTarget(portalID string, threadRootID, replyToID string) (replyToTw
 	if replyToID != "" {
 		return bareTweetID(replyToID), true
 	}
-	// Bare send: only X Home may post top-level tweets.
-	if portalID == feedPortalPrefixHome {
+	// Bare send: only the two mirror rooms may post top-level tweets.
+	if _, mirror := feedKindOfPortal(portalID); mirror {
 		return "", true
 	}
 	return "", false
