@@ -297,6 +297,10 @@ func parseTweetResult(res gjson.Result) *Post {
 		following := false
 		post.AuthorFollowing = &following
 	}
+	if fav := legacy.Get("favorited"); fav.Exists() && (fav.Type == gjson.True || fav.Type == gjson.False) {
+		liked := fav.Bool()
+		post.ViewerLiked = &liked
+	}
 	if ts, err := time.Parse(tweetDateLayout, legacy.Get("created_at").String()); err == nil {
 		post.CreatedAt = ts
 	}

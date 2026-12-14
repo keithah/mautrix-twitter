@@ -54,6 +54,11 @@ type Post struct {
 	// keep today's flat rendering).
 	InThreadModule bool
 
+	// ViewerLiked is the authenticated login's own like state for this
+	// tweet, from legacy.favorited. nil = flag absent (unknown). Used to
+	// mirror X-side like/unlike back into the feed room.
+	ViewerLiked *bool
+
 	// AuthorFollowing is whether the login follows the effective author,
 	// from relationship_perspectives.following in the GraphQL payload.
 	// nil = unknown (flag absent); posts with unknown authors are kept

@@ -1356,6 +1356,10 @@ func (tc *TwitterClient) deliverFeedPostBatch(ctx context.Context, portal *bridg
 	// watermark stays monotonic and is only advanced below.
 	live := watermarkOf(&tc.feedVarsLock, fm)
 	if fm != nil && !seed && !isRetry && deliverGuardBlocks(post.ID, live, resumed, stopBefore) {
+		// Already delivered: the post itself is settled, but its like
+		// state is not. Reconcile so a like/unlike made on x.com shows
+		// up here (Keith: unliked on web, heart stayed in Beeper).
+		tc.syncFeedLikeState(ctx, portal, post)
 		return true // already settled by an earlier delivery
 	}
 	converted, err := tc.convertFeedPostInBatch(ctx, portal, tc.feedIntent(), post, queued)
@@ -1414,6 +1418,13 @@ func (tc *TwitterClient) deliverFeedPostBatch(ctx context.Context, portal *bridg
 	}
 	if queued != nil {
 		queued[post.ID] = feedMessageID(string(portal.PortalKey.ID), post.ID)
+	}
+	if !seed {
+		// Queue order is preserved, so the reaction lands after the
+		// message it annotates. Seed is skipped on purpose: a fresh
+		// room would otherwise get hearts for every historical post
+		// the login had ever liked.
+		tc.syncFeedLikeState(ctx, portal, post)
 	}
 	return true
 }
@@ -1887,3 +1898,77 @@ func intOrDash(n int) string {
 }
 
 var _ = ptr.Ptr[bool]
+
+// feedLikeDelta decides whether the room's heart must be added or
+// removed to match X's viewer-liked state. Unknown state (nil) and
+// already-matching states produce no work.
+func feedLikeDelta(viewerLiked *bool, hasReaction bool) (add, remove bool) {
+	if viewerLiked == nil || *viewerLiked == hasReaction {
+		return false, false
+	}
+	return *viewerLiked, !*viewerLiked
+}
+
+// syncFeedLikeState mirrors X-side like changes into the room: a post
+// liked on x.com gains the heart here, one unliked there loses it.
+// Only the login's own reaction is reconciled (bridgev2 keys reactions
+// by message+sender+emoji), so other senders' reactions are never
+// touched, and an unchanged state emits nothing.
+func (tc *TwitterClient) syncFeedLikeState(ctx context.Context, portal *bridgev2.Portal, post *feed.Post) {
+	if post == nil || post.ViewerLiked == nil || tc.connector == nil || tc.connector.br == nil {
+		return
+	}
+	ownID := tc.client.GetCurrentUserID()
+	if ownID == "" {
+		return
+	}
+	msgID := feedMessageID(string(portal.PortalKey.ID), post.ID)
+	existing, err := tc.connector.br.DB.Reaction.GetAllToMessageBySender(ctx, portal.PortalKey.Receiver, msgID, MakeUserID(ownID))
+	if err != nil {
+		zerolog.Ctx(ctx).Debug().Err(err).Str("tweet_id", post.ID).Msg("Failed to read own like state for feed post")
+		return
+	}
+	hasLike := false
+	for _, r := range existing {
+		emoji := r.Emoji
+		if emoji == "" {
+			emoji = string(r.EmojiID)
+		}
+		if isLikeEmoji(emoji) {
+			hasLike = true
+			break
+		}
+	}
+	add, remove := feedLikeDelta(post.ViewerLiked, hasLike)
+	if !add && !remove {
+		return
+	}
+	evtType := bridgev2.RemoteEventReaction
+	if remove {
+		evtType = bridgev2.RemoteEventReactionRemove
+	}
+	const like = "\u2764\ufe0f"
+	res := tc.userLogin.QueueRemoteEvent(&simplevent.Reaction{
+		EventMeta: simplevent.EventMeta{
+			Type:      evtType,
+			PortalKey: portal.PortalKey,
+			Sender:    tc.MakeEventSender(ownID),
+			Timestamp: time.Now(),
+		},
+		EmojiID:       networkid.EmojiID(like),
+		Emoji:         like,
+		TargetMessage: msgID,
+	})
+	if !res.Success {
+		zerolog.Ctx(ctx).Warn().
+			Str("tweet_id", post.ID).
+			Bool("remove", remove).
+			Msg("Like-state sync event rejected by bridgev2")
+		return
+	}
+	zerolog.Ctx(ctx).Debug().
+		Str("tweet_id", post.ID).
+		Bool("added", add).
+		Bool("removed", remove).
+		Msg("Synced like state from X")
+}
