@@ -41,6 +41,10 @@ type Post struct {
 	RepostOf  *Post // set when IsRepost: the original post (author may differ)
 	Promoted  bool  // hard-filtered before delivery
 	Media     []*types.AttachmentInfo
+	// OverflowLinks holds direct video URLs for attachments that
+	// exceeded the mirror size cap (original quality, not mirrored).
+	// The connector renders them with size + reason lines.
+	OverflowLinks []OverflowLink
 	QuotedID  string // quoted tweet id, if any
 	Quoted    *Post  // parsed quoted post, if any (rendered inline)
 	ReplyToID string
@@ -298,20 +302,31 @@ func (p *Post) QuotedPost() *Post {
 
 func mediaAttachments(p *Post) []*types.Attachment {
 	out := make([]*types.Attachment, 0, len(p.Media))
+	if p != nil {
+		p.OverflowLinks = nil
+	}
 	for _, m := range p.Media {
 		if m == nil {
 			continue
 		}
 		if m.Type == "video" || m.Type == "animated_gif" {
-			// Cap video variants so the highest-bitrate pick stays
-			// under the homeserver upload limit; drop the
-			// attachment entirely if even the lowest variant is
-			// oversize (post still delivers as text).
-			capped, ok := capVideoVariants(m)
-			if !ok {
+			// Mirror the highest-quality variant that fits the
+			// homeserver upload cap. If the best variant is
+			// oversize, skip the upload (never downgrade the
+			// mirrored copy); the connector adds a direct-link
+			// line with the reason instead.
+			if best, ok := highestFitVariant(m); ok {
+				cp := *m
+				cp.VideoInfo.Variants = []types.Variant{best}
+				m = &cp
+			} else {
+				if p != nil {
+					if link := collectOverflow(m); link != nil {
+						p.OverflowLinks = append(p.OverflowLinks, *link)
+					}
+				}
 				continue
 			}
-			m = capped
 		}
 		att := &types.Attachment{}
 		switch m.Type {
@@ -347,11 +362,14 @@ func quotedMediaAttachments(p *Post) []*types.Attachment {
 		cp := *m
 		cp.Indices = nil
 		if cp.Type == "video" || cp.Type == "animated_gif" {
-			capped, ok := capVideoVariants(&cp)
-			if !ok {
+			if best, ok := highestFitVariant(&cp); ok {
+				cp.VideoInfo.Variants = []types.Variant{best}
+			} else {
+				if link := collectOverflow(&cp); link != nil {
+					p.OverflowLinks = append(p.OverflowLinks, *link)
+				}
 				continue
 			}
-			cp = *capped
 		}
 		att := &types.Attachment{}
 		switch cp.Type {

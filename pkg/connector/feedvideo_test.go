@@ -16,9 +16,9 @@ import (
 // Feed posts must not hand the DM converter a video whose
 // highest-bitrate variant exceeds the homeserver upload cap:
 // conversion then fails ("media too large") and the post arrives
-// text-only with an error notice. mediaAttachments (feed layer)
-// caps variants before conversion; oversize-everywhere videos are
-// dropped so the post still delivers as text.
+// text-only with an error notice. Policy (no downgrades): mirror
+// the best fitting variant; when the best is oversize, skip the
+// upload and surface the direct video URL + size + reason.
 func TestFeedVideoVariantCappedEndToEnd(t *testing.T) {
 	mk := func(bitrates ...int) *feed.Post {
 		ai := &types.AttachmentInfo{Type: "video", IDStr: "vid1"}
@@ -30,8 +30,8 @@ func TestFeedVideoVariantCappedEndToEnd(t *testing.T) {
 		}
 		return &feed.Post{ID: "1", Media: []*types.AttachmentInfo{ai}}
 	}
-	// Highest variant 20 Mbps * 60s ≈ 150 MB: must step down so the
-	// DM converter's highest pick is the 8 Mbps (≈60 MB) variant.
+	// Highest variant 20 Mbps * 60s ≈ 143 MB: mirror the best fitting
+	// variant (8 Mbps, ≈57 MB) instead of the converter's top pick.
 	md := mk(256000, 1000000, 2176000, 8000000, 20000000).ToMessageData()
 	if len(md.Attachments) != 1 || md.Attachments[0].Video == nil {
 		t.Fatalf("attachments = %+v, want 1 video", md.Attachments)
@@ -43,9 +43,14 @@ func TestFeedVideoVariantCappedEndToEnd(t *testing.T) {
 	if hi.Bitrate != 8000000 {
 		t.Errorf("highest bitrate after cap = %d, want 8000000", hi.Bitrate)
 	}
-	// Every variant over cap: attachment dropped, post still converts.
-	md = mk(15000000, 20000000).ToMessageData()
+	// Every variant over cap: attachment dropped (never downgraded),
+	// overflow link collected for the connector's direct-link line.
+	post := mk(15000000, 20000000)
+	md = post.ToMessageData()
 	if len(md.Attachments) != 0 {
 		t.Errorf("all-oversize: attachments = %d, want 0 (dropped)", len(md.Attachments))
+	}
+	if len(feedOverflowLinks(post)) != 1 {
+		t.Errorf("overflow links = %+v, want 1 direct link", feedOverflowLinks(post))
 	}
 }

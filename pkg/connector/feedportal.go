@@ -442,6 +442,34 @@ func (tc *TwitterClient) resolveProfileURL(post *feed.Post) string {
 // reply whose parent is not threaded in this room. parent may be
 // nil (payload withheld the body): the fallback still links to the
 // parent post so the reply is never context-free.
+// feedOverflowLinks gathers direct-video overflow links from the
+// effective post chain (outer, repost original, quoted author) —
+// the same posts mediaAttachments/quotedMediaAttachments collected
+// overflow onto during ToMessageData.
+func feedOverflowLinks(post *feed.Post) []feed.OverflowLink {
+	if post == nil {
+		return nil
+	}
+	var out []feed.OverflowLink
+	out = append(out, post.OverflowLinks...)
+	if eff := post.EffectiveAuthor(); eff != nil && eff != post {
+		out = append(out, eff.OverflowLinks...)
+	}
+	if q := post.QuotedPost(); q != nil {
+		if eff := q.EffectiveAuthor(); eff != nil {
+			out = append(out, eff.OverflowLinks...)
+		}
+	}
+	return out
+}
+
+func linkLabel(url string) string {
+	if url == "" {
+		return "video"
+	}
+	return "video file"
+}
+
 func parentQuoteLines(parent *feed.Post, parentID string, lookup func(id string) (name, handle string)) (string, string, bool) {
 	if parentID == "" {
 		return "", "", false
@@ -681,6 +709,36 @@ func (tc *TwitterClient) convertFeedPostInBatch(ctx context.Context, portal *bri
 					FormattedBody: quoteHTML,
 				},
 			}}, converted.Parts...)
+		}
+	}
+	// Oversize-video overflow: when the best variant didn't fit the
+	// mirror cap, the attachment was skipped (never downgraded).
+	// Surface the direct video URL (original quality) with the size
+	// and the reason, above the (profile)(link) line.
+	if links := feedOverflowLinks(post); len(links) > 0 {
+		var bodyLines, htmlLines []string
+		for _, l := range links {
+			bodyLines = append(bodyLines, fmt.Sprintf("Video too large to mirror (%s) — watch original quality: %s", l.Size, l.URL))
+			htmlLines = append(htmlLines, "Video too large to mirror ("+escapeFeedHTML(l.Size)+") — watch original quality: <a href=\""+escapeFeedHTML(l.URL)+"\">"+escapeFeedHTML(linkLabel(l.URL))+"</a>")
+		}
+		bodyBlock := strings.Join(bodyLines, "\n")
+		htmlBlock := strings.Join(htmlLines, "<br>")
+		if c := firstTextPart(converted.Parts); c != nil {
+			c.Body += "\n" + bodyBlock
+			if c.FormattedBody != "" {
+				c.Format = event.FormatHTML
+				c.FormattedBody += "<br>" + htmlBlock
+			}
+		} else if len(converted.Parts) == 0 {
+			converted.Parts = append(converted.Parts, &bridgev2.ConvertedMessagePart{
+				Type: event.EventMessage,
+				Content: &event.MessageEventContent{
+					MsgType:       event.MsgText,
+					Body:          bodyBlock,
+					Format:        event.FormatHTML,
+					FormattedBody: htmlBlock,
+				},
+			})
 		}
 	}
 	// Append "(profile) (link)" as the last line on the first part that
