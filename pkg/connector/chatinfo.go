@@ -55,6 +55,11 @@ func (tc *TwitterClient) GetChatInfo(ctx context.Context, portal *bridgev2.Porta
 		return nil, fmt.Errorf("portal is nil")
 	}
 
+	// Feed rooms have static info; they are not X conversations.
+	if IsFeedPortalID(portal.PortalKey.ID) {
+		return tc.feedChatInfo(portal), nil
+	}
+
 	conversationID := ParsePortalID(portal.PortalKey.ID)
 	item, users, err := tc.fetchConversationData(ctx, conversationID)
 	if err != nil {

@@ -25,6 +25,7 @@ import (
 	"go.mau.fi/util/random"
 	"maunium.net/go/mautrix/bridgev2/database"
 
+	"go.mau.fi/mautrix-twitter/pkg/feed"
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow"
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/data/payload"
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/data/types"
@@ -59,6 +60,103 @@ type PortalMetadata struct {
 	UndecryptableKeyVersions []string `json:"undecryptable_key_versions,omitempty"`
 	// Sequence ID of the newest disappearing timer change or message whose timer was applied to the portal
 	DisappearTimerSequenceID string `json:"disappear_timer_sequence_id,omitempty"`
+
+	// Feed is set only on feed portals (home timeline mirror and per-author
+	// breakout rooms). See pkg/feed and feedportal.go.
+	Feed *FeedPortalMetadata `json:"feed,omitempty"`
+}
+
+// FeedPortalMetadata is stored on feed portals: room variables plus poll
+// state. Kept separate from DM fields so feed portals never look like
+// XChat conversations.
+
+// seenAuthorCap bounds per-room seen-author tracking (most recent
+// wins). Feed rooms converge toward a few hundred active authors;
+// the member list stays partial regardless, so pruning only trims
+// reconciliation work, never ejects anyone.
+const seenAuthorCap = 512
+
+// recordSeenAuthorLocked adds authorID to the room's seen set under
+// the feed lock (callers hold feedVarsLock). Most-recent-first.
+func recordSeenAuthorLocked(fm *FeedPortalMetadata, authorID string) {
+	if fm == nil || authorID == "" {
+		return
+	}
+	for i, id := range fm.SeenAuthors {
+		if id == authorID {
+			if i > 0 {
+				copy(fm.SeenAuthors[1:i+1], fm.SeenAuthors[:i])
+				fm.SeenAuthors[0] = authorID
+			}
+			return
+		}
+	}
+	fm.SeenAuthors = append([]string{authorID}, fm.SeenAuthors...)
+	if len(fm.SeenAuthors) > seenAuthorCap {
+		fm.SeenAuthors = fm.SeenAuthors[:seenAuthorCap]
+	}
+}
+
+type FeedPortalMetadata struct {
+	// Kind: "home" or "author".
+	Kind string `json:"kind,omitempty"`
+	// AuthorID is set for breakout rooms (the broken-out author's user id).
+	AuthorID string `json:"author_id,omitempty"`
+
+	// Variables are the per-room filters (blocked users etc.), edited from
+	// the management room via `feed set ...`.
+	Variables *feed.Variables `json:"variables,omitempty"`
+
+	// Poll state: newest tweet id delivered, and the last bottom cursor
+	// used for scroll backfill continuity.
+	LastTweetID      string `json:"last_tweet_id,omitempty"`
+	LastBottomCursor string `json:"last_bottom_cursor,omitempty"`
+	// Pending catch-up: an interrupted multi-page poll gap. While set,
+	// polls resume from PendingCursor toward PendingStopBefore instead
+	// of starting at the head. Cleared when the gap is covered.
+	PendingCursor     string `json:"pending_cursor,omitempty"`
+	PendingStopBefore string `json:"pending_stop_before,omitempty"`
+	// PendingActive marks an in-flight catch-up even when both
+	// fields are empty (capped first seed: origin "" + stop "").
+	// Without it a restart cannot distinguish "seed in progress"
+	// from "no pending scan" and skips the pages below window 1.
+	PendingActive bool `json:"pending_active,omitempty"`
+	// SeenAuthors tracks author IDs actually delivered to this room
+	// (bounded, most-recent-first; pruned to seenAuthorCap). feedChatInfo
+	// lists ONLY these as members — the global user cache also holds
+	// DM contacts who must never appear in a feed room roster.
+	SeenAuthors []string `json:"seen_authors,omitempty"`
+
+	// BreakoutCheckpoint records a missed breakout range (lookup
+	// failure / roomless) to replay on a later healthy poll: the
+	// inclusive ID range [FromID, ToID] plus the timeline cursor to
+	// resume fetching it. Cleared only after the range has actually
+	// been delivered to ready breakouts -- home advancing past the
+	// range must never mark a breakout's missed copy complete.
+	BreakoutCheckpoint *BreakoutCheckpoint `json:"breakout_checkpoint,omitempty"`
+
+	// RetryIDs are posts whose delivery was rejected (conversion or
+	// synchronous queue failure) and must be retried independent of
+	// scan completion. Cleared only after acceptance. Sorted.
+	RetryIDs []string `json:"retry_ids,omitempty"`
+
+	// RetryOrigins maps each retry ID to the timeline cursor that
+	// fetched the page containing it, so retries can resume from a
+	// page that can actually contain them (never at/below them).
+	RetryOrigins map[string]string `json:"retry_origins,omitempty"`
+
+	// RetryGenerations bumps on every capture (recordRetryOrigin),
+	// including same-origin recaptures. Continuation writes are
+	// guarded by the generation the scan started from, so a stale
+	// scan cannot overwrite a fresher capture.
+	RetryGenerations map[string]uint64 `json:"-"`
+	// LastError records the most recent poll/fetch failure for `feed status`.
+	LastError string `json:"last_error,omitempty"`
+	// LastErrorRev bumps on every setLastError; backfill
+	// completion clears only if the revision is unchanged
+	// since its fetch started (identical text still counts
+	// as a newer failure).
+	LastErrorRev uint64 `json:"-"`
 }
 
 // CanUseXChat returns true if this conversation has encryption keys
@@ -169,3 +267,5 @@ func (m *UserLoginMetadata) GeneratePushKeys() {
 		Private: privateKey.Bytes(),
 	}
 }
+
+// BreakoutCheckpoint is a missed breakout delivery range awaiting replay.

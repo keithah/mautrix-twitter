@@ -34,7 +34,11 @@ const restPaginationCursorPrefix = "rest_cursor:"
 
 func (tc *TwitterClient) GetBackfillMaxBatchCount(_ context.Context, portal *bridgev2.Portal, _ *database.BackfillTask) int {
 	overrideKey := "dm"
-	if strings.HasPrefix(ParsePortalID(portal.PortalKey.ID), "g") {
+	if IsFeedPortalID(portal.PortalKey.ID) {
+		// Feed scroll-backfill fetches timeline pages, not DM
+		// history; the "dm" queue override is the wrong budget.
+		overrideKey = "feed"
+	} else if strings.HasPrefix(ParsePortalID(portal.PortalKey.ID), "g") {
 		overrideKey = "group_dm"
 	}
 	return portal.Bridge.Config.Backfill.Queue.GetOverride(overrideKey)
@@ -88,6 +92,11 @@ func (tc *TwitterClient) fetchRESTMessagesForCursorMode(
 }
 
 func (tc *TwitterClient) FetchMessages(ctx context.Context, fetchParams bridgev2.FetchMessagesParams) (*bridgev2.FetchMessagesResponse, error) {
+	// Feed portals (home timeline mirror + breakouts) use the feed fetcher;
+	// everything below is DM backfill and must not see feed portal IDs.
+	if IsFeedPortalID(fetchParams.Portal.PortalKey.ID) {
+		return tc.feedFetchMessages(ctx, fetchParams)
+	}
 	conversationID := ParsePortalID(fetchParams.Portal.PortalKey.ID)
 	meta := fetchParams.Portal.Metadata.(*PortalMetadata)
 	cursorMode := parseRESTBackfillCursorMode(fetchParams.Cursor)

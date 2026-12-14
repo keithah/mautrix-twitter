@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>X feed threading — mock screenshots for PR #1</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background:#0f1419; color:#e7e9ea; font-family:-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; }
+  /* ---------- shared Beeper-ish chrome ---------- */
+  .shot { width: 780px; margin: 28px auto; }
+  .shot h2 { font-size:15px; font-weight:700; padding:14px 18px 10px; color:#e7e9ea; }
+  .shot h2 span { color:#71767b; font-weight:400; }
+  .window { background:#15202b; border:1px solid #2f3336; border-radius:14px; overflow:hidden;
+            box-shadow:0 10px 40px rgba(0,0,0,.5); }
+  .titlebar { display:flex; align-items:center; gap:8px; padding:10px 14px; background:#1c2938; border-bottom:1px solid #2f3336; }
+  .dot { width:12px; height:12px; border-radius:50%; }
+  .room-name { margin-left:10px; font-weight:700; font-size:15px; }
+  .room-sub { color:#71767b; font-size:12.5px; }
+  .timeline { padding:14px 18px 10px; display:flex; flex-direction:column; gap:14px; }
+  .msg { display:flex; gap:10px; align-items:flex-start; }
+  .avatar { width:40px; height:40px; border-radius:50%; flex:none; display:flex; align-items:center; justify-content:center;
+            font-weight:800; color:#fff; font-size:16px; }
+  .av-x { background:#000; border:1px solid #2f3336; font-weight:900; }
+  .av-a { background:#8b5cf6; } .av-b { background:#1d9bf0; } .av-c { background:#f91880; } .av-d { background:#794bca; }
+  .bubble { background:#1f2a37; border:1px solid #2f3336; border-radius:14px; padding:10px 14px 12px; max-width:560px; }
+  .sender { font-size:14px; } .sender b { font-weight:700; }
+  .sender .handle { color:#71767b; }
+  .sender .time { color:#71767b; font-size:12.5px; margin-left:6px; }
+  .body { font-size:15px; line-height:1.45; margin-top:3px; }
+  .body .link { color:#1d9bf0; }
+  .linksline { font-size:12.5px; color:#71767b; margin-top:8px; }
+  .linksline .ll a { color:#71767b; text-decoration:none; }
+  .linksline a { color:#1d9bf0; text-decoration:none; }
+  .fwd { color:#71767b; font-size:12.5px; margin-top:4px; }
+  .meta { display:flex; gap:16px; color:#71767b; font-size:12.5px; margin-top:8px; align-items:center; }
+  .meta .heart { color:#f91880; }
+  .pill { display:inline-flex; align-items:center; gap:6px; margin-top:8px; padding:5px 12px; border-radius:999px;
+          background:#16283d; border:1px solid #1d9bf0; color:#1d9bf0; font-size:12.5px; font-weight:600; cursor:pointer; }
+  .pill:hover { background:#1d9bf0; color:#fff; }
+  .caption { color:#71767b; font-size:12.5px; padding:0 18px 12px; line-height:1.5; }
+  .caption b { color:#e7e9ea; }
+  /* thread pane */
+  .threadpane { border-top:1px solid #2f3336; background:#101922; padding:12px 18px 14px; }
+  .threadpane h3 { font-size:13px; color:#71767b; font-weight:700; letter-spacing:.04em; text-transform:uppercase; margin-bottom:10px; }
+  .titem { display:flex; gap:10px; margin-bottom:12px; }
+  .titem .bubble { background:#182430; }
+  .indent { margin-left:34px; border-left:2px solid #2f3336; padding-left:14px; }
+  /* before/after labels */
+  .tag { display:inline-block; font-size:11px; font-weight:800; letter-spacing:.06em; padding:2px 8px; border-radius:6px; margin-left:8px; vertical-align:2px;}
+  .tag-before { background:#3a2b12; color:#ffb020; border:1px solid #6b4d12; }
+  .tag-after  { background:#123524; color:#3ddc84; border:1px solid #1e5c3a; }
+  .xlogo { font-weight:900; font-size:20px; line-height:1; }
+  .check { color:#1d9bf0; font-size:12px; }
+</style>
+</head>
+<body>
+
+<!-- ============ SHOT 1: BEFORE (flat, incoherent) ============ -->
+<div class="shot">
+  <h2>X Home — before the threading fix <span>(mock, reconstructed from delivery shape)</span></h2>
+  <div class="window">
+    <div class="titlebar"><span class="dot" style="background:#ff5f57"></span><span class="dot" style="background:#febc2e"></span><span class="dot" style="background:#28c840"></span>
+      <span class="room-name">X Home</span><span class="room-sub">sh-twitter · read-only mirror</span></div>
+    <div class="timeline">
+      <div class="msg">
+        <div class="avatar av-x"><span class="xlogo">𝕏</span></div>
+        <div class="bubble">
+          <div class="sender"><b>Hoodline Georgia</b> <span class="handle">@HoodlineGA</span><span class="check">✔</span><span class="time">2:46 PM</span></div>
+          <div class="body">Full story: <span class="link">hoodline.com/2026/12/georgia-set-to-get-its-first-national-park…</span></div>
+          <div class="linksline"><span class="ll"><a href="#">(profile)</a> · <a href="#">(link)</a></span></div>
+        </div>
+      </div>
+      <div class="msg">
+        <div class="avatar av-x"><span class="xlogo">𝕏</span></div>
+        <div class="bubble">
+          <div class="sender"><b>Congress Desk</b> <span class="handle">@congressdesk</span><span class="time">2:46 PM</span></div>
+          <div class="body">Congress passed a bill to make Ocmulgee Mounds in Macon, Georgia, the state's first national park. It awaits the president's signature.</div>
+          <div class="linksline"><span class="ll"><a href="#">(profile)</a> · <a href="#">(link)</a></span></div>
+        </div>
+      </div>
+    </div>
+    <div class="caption"><b>Before:</b> the Hoodline post landed <em>above</em> the post it continues — no thread pill, no reply relation you can click. The two halves of one story read as unrelated posts, in the wrong order. This is the duplicate-shadow + wrong-root delivery shape.</div>
+  </div>
+</div>
+
+<!-- ============ SHOT 2: AFTER (thread pill + pane) ============ -->
+<div class="shot">
+  <h2>X Home — after the threading fix <span>(mock, matches live 14:46 delivery)</span></h2>
+  <div class="window">
+    <div class="titlebar"><span class="dot" style="background:#ff5f57"></span><span class="dot" style="background:#febc2e"></span><span class="dot" style="background:#28c840"></span>
+      <span class="room-name">X Home</span><span class="room-sub">sh-twitter · read-only mirror</span></div>
+    <div class="timeline">
+      <div class="msg">
+        <div class="avatar av-x"><span class="xlogo">𝕏</span></div>
+        <div class="bubble">
+          <div class="sender"><b>Congress Desk</b> <span class="handle">@congressdesk</span><span class="time">2:46 PM</span></div>
+          <div class="body">Congress passed a bill to make Ocmulgee Mounds in Macon, Georgia, the state's first national park. It awaits the president's signature.</div>
+          <div class="linksline"><span class="ll"><a href="#">(profile)</a> · <a href="#">(link)</a></span></div>
+          <div class="pill">💬 1 reply</div>
+        </div>
+      </div>
+    </div>
+    <div class="threadpane">
+      <h3>Thread — click the pill</h3>
+      <div class="indent">
+        <div class="titem">
+          <div class="avatar av-c">H</div>
+          <div class="bubble">
+            <div class="sender"><b>Hoodline Georgia</b> <span class="handle">@HoodlineGA</span><span class="time">2:46 PM</span></div>
+            <div class="body">Full story: <span class="link">hoodline.com/2026/12/georgia-set-to-get-its-first-national-park…</span></div>
+            <div class="linksline"><span class="ll"><a href="#">(profile)</a> · <a href="#">(link)</a></span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="caption"><b>After:</b> root first, reply threaded under it. The reply carries <b>m.thread</b> → root event; the pill on the root opens Beeper's thread pane with the delivered reply — exactly like the IG bridge, no fetch-on-click.</div>
+  </div>
+</div>
+
+<!-- ============ SHOT 3: MULTI-HOP THREAD ============ -->
+<div class="shot">
+  <h2>Multi-hop conversations thread flat <span>(mock — parent-of-parent resolution)</span></h2>
+  <div class="window">
+    <div class="titlebar"><span class="dot" style="background:#ff5f57"></span><span class="dot" style="background:#febc2e"></span><span class="dot" style="background:#28c840"></span>
+      <span class="room-name">X Home</span><span class="room-sub">sh-twitter · read-only mirror</span></div>
+    <div class="timeline">
+      <div class="msg">
+        <div class="avatar av-a">D</div>
+        <div class="bubble">
+          <div class="sender"><b>Danielle Morrill</b> <span class="handle">@daniellemorrill</span><span class="time">11:02 AM</span></div>
+          <div class="body">The thing people underestimate about accelerator cohorts is how much of the signal is just who shows up and stays.</div>
+          <div class="pill">💬 2 replies</div>
+        </div>
+      </div>
+    </div>
+    <div class="threadpane">
+      <h3>Thread</h3>
+      <div class="indent">
+        <div class="titem">
+          <div class="avatar av-b">K</div>
+          <div class="bubble">
+            <div class="sender"><b>Keith</b> <span class="handle">@keithah</span><span class="time">11:20 AM</span></div>
+            <div class="body">@daniellemorrill My experience with 20U20 back when it was starting is that this was a HUGE factor for people either dropping out or leveling up.</div>
+          </div>
+        </div>
+        <div class="titem">
+          <div class="avatar av-d">S</div>
+          <div class="bubble">
+            <div class="sender"><b>Sam Reyes</b> <span class="handle">@samreyes</span><span class="time">11:41 AM</span></div>
+            <div class="body">+1 — same pattern in our batch. The ones who kept shipping in public mostly stayed in touch.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="caption"><b>Multi-hop:</b> a reply to a reply threads under the <b>ultimate root</b> (Matrix threads can't nest), so the whole conversation lives in one pane — matches the live 14:30 Danielle Morrill delivery.</div>
+  </div>
+</div>
+
+<!-- ============ SHOT 4: LONE REPLY FALLBACK ============ -->
+<div class="shot">
+  <h2>Lone reply with no in-room parent <span>(mock — reply relation + parent quote, no phantom thread)</span></h2>
+  <div class="window">
+    <div class="titlebar"><span class="dot" style="background:#ff5f57"></span><span class="dot" style="background:#febc2e"></span><span class="dot" style="background:#28c840"></span>
+      <span class="room-name">X Home</span><span class="room-sub">sh-twitter · read-only mirror</span></div>
+    <div class="timeline">
+      <div class="msg">
+        <div class="avatar av-b">K</div>
+        <div class="bubble">
+          <div class="sender"><b>Combo</b> <span class="handle">@comma_ai</span><span class="time">1:12 PM</span></div>
+          <div class="body">&gt; <b>stranger</b> <span class="handle">@stranger</span>: shipping the eval harness today, results tonight<br>Replying to <span class="link">stranger</span> <a href="#" style="color:#1d9bf0;text-decoration:none">(link)</a></div>
+          <div class="body" style="margin-top:6px">This is exactly the benchmark gaming I was worried about last week.</div>
+          <div class="linksline"><span class="ll"><a href="#">(profile)</a> · <a href="#">(link)</a></span></div>
+        </div>
+      </div>
+    </div>
+    <div class="caption"><b>Fallback:</b> when the parent isn't in the room, the reply keeps its reply relation and the parent is quoted inline at the top — context without a phantom thread root. (RevEngine round-5 high #1.)</div>
+  </div>
+</div>
+
+</body>
+</html>
