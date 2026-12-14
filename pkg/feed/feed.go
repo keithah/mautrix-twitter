@@ -302,6 +302,17 @@ func mediaAttachments(p *Post) []*types.Attachment {
 		if m == nil {
 			continue
 		}
+		if m.Type == "video" || m.Type == "animated_gif" {
+			// Cap video variants so the highest-bitrate pick stays
+			// under the homeserver upload limit; drop the
+			// attachment entirely if even the lowest variant is
+			// oversize (post still delivers as text).
+			capped, ok := capVideoVariants(m)
+			if !ok {
+				continue
+			}
+			m = capped
+		}
 		att := &types.Attachment{}
 		switch m.Type {
 		case "photo":
@@ -335,6 +346,13 @@ func quotedMediaAttachments(p *Post) []*types.Attachment {
 		}
 		cp := *m
 		cp.Indices = nil
+		if cp.Type == "video" || cp.Type == "animated_gif" {
+			capped, ok := capVideoVariants(&cp)
+			if !ok {
+				continue
+			}
+			cp = *capped
+		}
 		att := &types.Attachment{}
 		switch cp.Type {
 		case "photo":
