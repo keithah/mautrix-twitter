@@ -16,6 +16,7 @@ import (
 	"context"
 	"fmt"
 	"html"
+	"strconv"
 	"strings"
 	"time"
 
@@ -588,6 +589,25 @@ func (tc *TwitterClient) convertFeedPost(ctx context.Context, portal *bridgev2.P
 // convertFeedPostInBatch is convertFeedPost with the current backfill
 // batch available for reply resolution (parents converted in the same
 // response aren't in the DB yet).
+// renumberConvertedParts reassigns part IDs by final position
+// (first "", then "1", "2", ...). Decoration passes that prepend
+// or append parts after convertToMatrix numbered them would
+// otherwise leave duplicate IDs, which bridgev2 cannot persist
+// (UNIQUE constraint on bridge_id/room_receiver/id/part_id) even
+// though it still sends the bubbles.
+func renumberConvertedParts(parts []*bridgev2.ConvertedMessagePart) {
+	for i, part := range parts {
+		if part == nil {
+			continue
+		}
+		if i == 0 {
+			part.ID = ""
+		} else {
+			part.ID = networkid.PartID(strconv.Itoa(i))
+		}
+	}
+}
+
 // firstTextPart returns the first converted part carrying text (or
 // a media caption), or nil. Shared by the decoration passes below
 // (parent quote, quote block, link line, forwarded-by).
@@ -792,6 +812,15 @@ func (tc *TwitterClient) convertFeedPostInBatch(ctx context.Context, portal *bri
 	if len(quotedParts) > 0 {
 		converted.Parts = append(converted.Parts, quotedParts...)
 	}
+	// The quote-only branch above prepends a text part after
+	// convertToMatrix assigned IDs by position. Renumber every
+	// part from its final position so a prepended quote and the
+	// existing first media part cannot both claim part_id="".
+	// Duplicate IDs make bridgev2 send the second bubble but fail
+	// to persist it, breaking reply/like/retry identity for that
+	// media part and leaving the sender name/profile/link only on
+	// the quote bubble.
+	renumberConvertedParts(converted.Parts)
 	return converted, nil
 }
 
